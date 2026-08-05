@@ -5,16 +5,15 @@
   "main": "src/index.js",
   "type": "module",
   "scripts": {
-    "start": "node src/index.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node --experimental-specifier-resolution=node src/index.js"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "better-sqlite3": "^13.0.3",
-    "dotenv": "^17.4.2",
-    "grammy": "^1.45.1",
-    "openai": "^7.4.0"
+    "better-sqlite3": "^11.0.0",
+    "dotenv": "^16.4.5",
+    "grammy": "^1.21.1",
+    "openai": "^4.28.0"
   }
 }
