@@ -1,3 +1,4 @@
+import http from 'http';
 import { Bot } from 'grammy';
 import { config } from './config.js';
 import { saveMessage, getChatHistory } from './db.js';
@@ -16,13 +17,9 @@ bot.on('message:text', async (ctx) => {
   const text = ctx.message.text;
   const senderName = ctx.from?.first_name || 'User';
 
-  // Format message so Kael knows who said what in group context
   const formattedUserMessage = isGroup ? `${senderName}: ${text}` : text;
-
-  // ALWAYS save all chat messages so Kael tracks preceding context
   saveMessage(chatId, 'user', formattedUserMessage);
 
-  // Determine if Kael should respond
   if (isGroup) {
     const botInfo = await ctx.api.getMe();
     const isMentioned = text.includes(`@${botInfo.username}`);
@@ -34,14 +31,12 @@ bot.on('message:text', async (ctx) => {
 
   await ctx.replyWithChatAction('typing');
 
-  // Fetch full context history from SQLite
   const history = getChatHistory(chatId, config.maxContextMessages);
 
   try {
     const aiReply = await generateResponse(history);
     saveMessage(chatId, 'assistant', aiReply);
 
-    // Send reply quoted directly to the target message (swipe-reply behavior)
     await ctx.reply(aiReply, {
       reply_parameters: { message_id: ctx.message.message_id },
     });
@@ -52,6 +47,10 @@ bot.on('message:text', async (ctx) => {
     });
   }
 });
+
+// Start a dummy HTTP server to satisfy Render's port check
+const port = process.env.PORT || 10000;
+http.createServer((req, res) => res.end('Kael is alive!')).listen(port);
 
 bot.start();
 console.log('Kael is up and running on Telegram...');
