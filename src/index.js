@@ -1,4 +1,4 @@
-import { Bot } from 'grammY';
+import { Bot } from 'grammy';
 import { config } from './config.js';
 import { saveMessage, getChatHistory } from './db.js';
 import { generateResponse } from './llm.js';
