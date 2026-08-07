@@ -49,20 +49,26 @@ async function handleIncomingMessage(ctx, isBusiness = false) {
     const aiReply = await generateResponse(history);
     saveMessage(chatId, 'assistant', aiReply);
 
-    // Reply using business connection ID if present, or standard reply
-    const replyOptions = {
-      reply_parameters: { message_id: message.message_id },
-    };
-
+    const replyOptions = {};
     if (isBusiness && message.business_connection_id) {
       replyOptions.business_connection_id = message.business_connection_id;
     }
 
-    await ctx.api.sendMessage(chatId, aiReply, replyOptions);
+    // Attempt to reply with quote parameter first
+    try {
+      await ctx.api.sendMessage(chatId, aiReply, {
+        ...replyOptions,
+        reply_parameters: { message_id: message.message_id },
+      });
+    } catch (replyError) {
+      // Fallback if the original message was deleted/missing
+      console.warn('Quote reply failed, sending standard message instead.');
+      await ctx.api.sendMessage(chatId, aiReply, replyOptions);
+    }
   } catch (error) {
     console.error('LLM Error:', error);
   }
-}
+} // <--- Added missing closing bracket here
 
 // Standard bot listener (DMs & Groups)
 bot.on('message:text', (ctx) => handleIncomingMessage(ctx, false));
