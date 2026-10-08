@@ -1,31 +1,60 @@
 import http from 'http';
 import { Bot } from 'grammy';
 import { config } from './config.js';
-import { saveMessage, getChatHistory } from './db.js';
-import { generateResponse } from './llm.js';
+import { saveMessage, getChatHistory, clearChatHistory } from './db.js';
+import { generateResponse, botMetrics } from './llm.js';
 
 if (!config.telegramToken || !config.groqApiKey) {
-  console.error("Error: Missing API keys in .env file.");
+  console.error('Error: Missing TELEGRAM_BOT_TOKEN or GROQ_API_KEY in environment.');
   process.exit(1);
 }
 
 const bot = new Bot(config.telegramToken);
 
-// Track muted chats: chatId -> muteExpiryTimestamp
+// Track muted chats: string(chatId) -> muteExpiryTimestamp (ms)
 const mutedChats = new Map();
 
+// Cache Telegram Business connection owner IDs: connectionId -> ownerUserId
+const businessOwnerCache = new Map();
+
+/**
+ * Check whether a chat currently has an active mute timer.
+ */
 function isChatMuted(chatId) {
-  const expiry = mutedChats.get(chatId);
+  const idStr = String(chatId);
+  const expiry = mutedChats.get(idStr);
   if (!expiry) return false;
   if (Date.now() > expiry) {
-    mutedChats.delete(chatId);
+    mutedChats.delete(idStr);
     return false;
   }
   return true;
 }
 
-// Split text into safe chunks under Telegram's 4096-char ceiling
-function splitMessage(text, maxLength = 4000) {
+/**
+ * Extract chatId across regular messages, business messages, and context shortcuts.
+ */
+function getChatId(ctx) {
+  return ctx.chat?.id || ctx.message?.chat?.id || ctx.businessMessage?.chat?.id;
+}
+
+/**
+ * Format uptime seconds into human-readable hours, minutes, and seconds.
+ */
+function formatUptime(uptimeSeconds) {
+  const total = Math.floor(uptimeSeconds);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  return `${hours}h ${minutes}m ${seconds}s`;
+}
+
+/**
+ * Split text into safe chunks under Telegram's 4096-char ceiling.
+ * Naturally breaks along line breaks or word spaces.
+ */
+export function splitMessage(text, maxLength = 4000) {
+  if (!text) return [];
   if (text.length <= maxLength) return [text];
 
   const chunks = [];
@@ -37,66 +66,379 @@ function splitMessage(text, maxLength = 4000) {
       break;
     }
 
-    // Attempt to break at the nearest natural line break or space
+    // Attempt to break at the nearest natural line break within maxLength
     let sliceIndex = remaining.lastIndexOf('\n', maxLength);
+
+    // Fall back to nearest word space if no line break or if line break is too early (< 70%)
     if (sliceIndex === -1 || sliceIndex < maxLength * 0.7) {
       sliceIndex = remaining.lastIndexOf(' ', maxLength);
     }
-    if (sliceIndex === -1) {
+
+    // Hard split at maxLength if no convenient boundary exists
+    if (sliceIndex === -1 || sliceIndex < maxLength * 0.3) {
       sliceIndex = maxLength;
     }
 
-    chunks.push(remaining.slice(0, sliceIndex).trim());
-    remaining = remaining.slice(sliceIndex).trim();
+    const chunk = remaining.slice(0, sliceIndex).trim();
+    if (chunk) {
+      chunks.push(chunk);
+    }
+
+    const nextIndex =
+      sliceIndex < remaining.length && (remaining[sliceIndex] === '\n' || remaining[sliceIndex] === ' ')
+        ? sliceIndex + 1
+        : sliceIndex;
+
+    remaining = remaining.slice(nextIndex).trim();
   }
 
   return chunks;
 }
 
-// Handler for both standard messages and Telegram Business messages
+/**
+ * Unified reply sender supporting standard messages and Telegram Business messages.
+ */
+async function sendReply(ctx, text, options = {}) {
+  const message = ctx.message || ctx.businessMessage;
+  const chatId = getChatId(ctx);
+  if (!chatId) return;
+
+  const replyOptions = { ...options };
+
+  if (ctx.businessMessage?.business_connection_id) {
+    replyOptions.business_connection_id = ctx.businessMessage.business_connection_id;
+  }
+
+  if (message?.message_id && !replyOptions.reply_parameters) {
+    replyOptions.reply_parameters = { message_id: message.message_id };
+  }
+
+  try {
+    return await ctx.api.sendMessage(chatId, text, replyOptions);
+  } catch (err) {
+    // If parse_mode or reply_parameters failed, fallback to plain text message
+    const fallbackOptions = {};
+    if (replyOptions.business_connection_id) {
+      fallbackOptions.business_connection_id = replyOptions.business_connection_id;
+    }
+    return await ctx.api.sendMessage(chatId, text, fallbackOptions);
+  }
+}
+
+/**
+ * Robust administrator verification helper.
+ * - Private chats: allows the message sender.
+ * - Group/supergroup chats: verifies the sender is an administrator or creator.
+ */
+async function isAdmin(ctx) {
+  const chat = ctx.chat;
+  if (!chat) return false;
+
+  if (chat.type === 'private') {
+    return true;
+  }
+
+  if (chat.type === 'group' || chat.type === 'supergroup') {
+    // Check if message was posted anonymously as the group/channel itself
+    if (ctx.senderChat && ctx.senderChat.id === chat.id) {
+      return true;
+    }
+
+    const userId = ctx.from?.id;
+    if (!userId) return false;
+
+    try {
+      const member = await ctx.getChatMember(userId);
+      return member.status === 'creator' || member.status === 'administrator';
+    } catch (err) {
+      console.error(`Admin check failed in chat ${chat.id} for user ${userId}:`, err.message);
+      return false;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Higher-order wrapper to enforce admin authorization on commands in groups.
+ */
+function createAdminCommandHandler(handler) {
+  return async (ctx) => {
+    const authorized = await isAdmin(ctx);
+    if (!authorized) {
+      await sendReply(ctx, '⚠️ Only chat administrators can use this command.');
+      return;
+    }
+    await handler(ctx);
+  };
+}
+
+// ----------------- Public Informational Commands -----------------
+
+async function executeStart(ctx) {
+  const startText = [
+    '👋 *Hey, I\'m Kael.*',
+    'A 22-year-old observer of internet chaos and your personal AI companion.',
+    'I track real-time facts, analyze dark mysteries, and chat casually without the corporate fluff.',
+    '',
+    '👨‍💻 *Developer:* @souldumpp',
+    '💬 *For queries, custom bots, or collaborations:* DM @souldumpp',
+    '',
+    'Type /help to view all available commands and features.',
+  ].join('\n');
+
+  await sendReply(ctx, startText, { parse_mode: 'Markdown' });
+}
+
+async function executeAbout(ctx) {
+  const aboutText = [
+    '🤖 *About Kael*',
+    '━━━━━━━━━━━━━━━━━━━━',
+    'Kael is an internet-native AI companion and secretary powered by Groq high-speed inference (`openai/gpt-oss-120b`), Tavily real-time web search, and SQLite persistent conversation memory.',
+    '',
+    '🧠 *Personality:* Witty, nonchalant, analytical, and deeply inquisitive.',
+    '🌐 *Capabilities:* Real-time facts, crime/history deep dives, group chat assistance, and Telegram Business integration.',
+    '',
+    '━━━━━━━━━━━━━━━━━━━━',
+    '👨‍💻 *Developer & Creator:* @souldumpp',
+    '📩 *Inquiries, Custom AI Bots & Support:* Contact @souldumpp',
+  ].join('\n');
+
+  await sendReply(ctx, aboutText, { parse_mode: 'Markdown' });
+}
+
+async function executeHelp(ctx) {
+  const helpText = [
+    '📖 *Kael Help & Command Menu*',
+    '━━━━━━━━━━━━━━━━━━━━',
+    '*General Commands:*',
+    '• /start — Overview and welcome intro',
+    '• /about — Learn more about Kael & tech stack',
+    '• /help — Display this command manual',
+    '• /status — Live system health (Groq latency, memory, uptime)',
+    '',
+    '*Chat Controls (Admin in Groups):*',
+    '• /mute — Temporarily pause auto-responses for 30m',
+    '• /unmute — Resume auto-responses immediately',
+    '• /toggle — Toggle 1-hour auto-response mute on/off',
+    '• /clear — Wipe conversational memory for this chat',
+    '',
+    '━━━━━━━━━━━━━━━━━━━━',
+    '👨‍💻 *Developer:* @souldumpp',
+    '💬 *Need a custom Telegram bot or have questions?* DM @souldumpp',
+  ].join('\n');
+
+  await sendReply(ctx, helpText, { parse_mode: 'Markdown' });
+}
+
+// ----------------- Admin Management Commands -----------------
+
+async function executeStatus(ctx) {
+  const uptimeStr = formatUptime(process.uptime());
+  const heapUsedMb = (process.memoryUsage().heapUsed / 1024 / 1024).toFixed(2);
+
+  const statusCard = [
+    '📊 *Kael System Diagnostics*',
+    '━━━━━━━━━━━━━━━━━━━━',
+    `⏱️ *Uptime:* ${uptimeStr}`,
+    `🤖 *Groq Model:* \`${config.modelName || 'openai/gpt-oss-120b'}\``,
+    `📡 *Last Groq Latency:* ${botMetrics.lastGroqLatencyMs}ms`,
+    `🧠 *Total LLM Calls:* ${botMetrics.totalLLMCalls}`,
+    `🔍 *Tavily Searches:* ${botMetrics.tavilySearchCount}`,
+    `💾 *Memory (Heap Used):* ${heapUsedMb} MB`,
+    '━━━━━━━━━━━━━━━━━━━━',
+    '👨‍💻 *Developer:* @souldumpp (Contact for bot inquiries)',
+  ].join('\n');
+
+  await sendReply(ctx, statusCard, { parse_mode: 'Markdown' });
+}
+
+async function executeMute(ctx) {
+  const chatId = String(getChatId(ctx));
+  mutedChats.set(chatId, Date.now() + 30 * 60 * 1000);
+  await sendReply(ctx, '🔇 Kael auto-responses paused for 30 minutes in this chat.');
+}
+
+async function executeUnmute(ctx) {
+  const chatId = String(getChatId(ctx));
+  mutedChats.delete(chatId);
+  await sendReply(ctx, '🔊 Kael auto-responses resumed.');
+}
+
+async function executeToggle(ctx) {
+  const chatId = String(getChatId(ctx));
+  if (isChatMuted(chatId)) {
+    mutedChats.delete(chatId);
+    await sendReply(ctx, '🔊 Kael auto-responses resumed.');
+  } else {
+    mutedChats.set(chatId, Date.now() + 60 * 60 * 1000);
+    await sendReply(ctx, '🔇 Kael auto-responses paused for 60 minutes in this chat.');
+  }
+}
+
+async function executeClear(ctx) {
+  const chatId = String(getChatId(ctx));
+  clearChatHistory(chatId);
+  await sendReply(ctx, '🧹 Conversational context cleared for this chat.');
+}
+
+// Register Telegram command listeners
+bot.command('start', executeStart);
+bot.command('about', executeAbout);
+bot.command('help', executeHelp);
+bot.command('status', createAdminCommandHandler(executeStatus));
+bot.command('mute', createAdminCommandHandler(executeMute));
+bot.command('unmute', createAdminCommandHandler(executeUnmute));
+bot.command('toggle', createAdminCommandHandler(executeToggle));
+bot.command('clear', createAdminCommandHandler(executeClear));
+
+/**
+ * Handle commands when received inside Telegram Business messages.
+ */
+async function handleBusinessCommand(ctx, text) {
+  const parts = text.split(/\s+/);
+  const commandRaw = parts[0].slice(1).toLowerCase();
+  const command = commandRaw.split('@')[0];
+
+  switch (command) {
+    case 'start':
+      await executeStart(ctx);
+      break;
+    case 'about':
+      await executeAbout(ctx);
+      break;
+    case 'help':
+      await executeHelp(ctx);
+      break;
+    case 'status': {
+      const authorized = await isAdmin(ctx);
+      if (!authorized) {
+        await sendReply(ctx, '⚠️ Only chat administrators can use this command.');
+        return;
+      }
+      await executeStatus(ctx);
+      break;
+    }
+    case 'mute': {
+      const authorized = await isAdmin(ctx);
+      if (!authorized) {
+        await sendReply(ctx, '⚠️ Only chat administrators can use this command.');
+        return;
+      }
+      await executeMute(ctx);
+      break;
+    }
+    case 'unmute': {
+      const authorized = await isAdmin(ctx);
+      if (!authorized) {
+        await sendReply(ctx, '⚠️ Only chat administrators can use this command.');
+        return;
+      }
+      await executeUnmute(ctx);
+      break;
+    }
+    case 'toggle': {
+      const authorized = await isAdmin(ctx);
+      if (!authorized) {
+        await sendReply(ctx, '⚠️ Only chat administrators can use this command.');
+        return;
+      }
+      await executeToggle(ctx);
+      break;
+    }
+    case 'clear': {
+      const authorized = await isAdmin(ctx);
+      if (!authorized) {
+        await sendReply(ctx, '⚠️ Only chat administrators can use this command.');
+        return;
+      }
+      await executeClear(ctx);
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+/**
+ * Retrieve and cache the Telegram Business connection owner's user ID.
+ */
+async function getBusinessOwnerId(ctx, connectionId) {
+  if (!connectionId) return null;
+  if (businessOwnerCache.has(connectionId)) {
+    return businessOwnerCache.get(connectionId);
+  }
+  try {
+    const connection = await ctx.api.getBusinessConnection(connectionId);
+    if (connection?.user?.id) {
+      businessOwnerCache.set(connectionId, connection.user.id);
+      return connection.user.id;
+    }
+  } catch (err) {
+    // Connection lookup is non-blocking
+  }
+  return null;
+}
+
+/**
+ * Unified message dispatcher for standard and Telegram Business text messages.
+ */
 async function handleIncomingMessage(ctx, isBusiness = false) {
   const message = isBusiness ? ctx.businessMessage : ctx.message;
   if (!message || !message.text) return;
 
-  const chatId = message.chat.id;
+  const chatId = String(message.chat.id);
   const isGroup = message.chat.type === 'group' || message.chat.type === 'supergroup';
   const text = message.text.trim();
   const senderName = message.from?.first_name || 'User';
 
-  // Manual Mute Controls
-  if (text === '/mute') {
-    mutedChats.set(chatId, Date.now() + 30 * 60 * 1000);
-    await ctx.reply('Kael auto-responder paused for 30 minutes.');
-    return;
+  // Suppress replies to the bot owner's own business messages or bot's own messages
+  if (isBusiness) {
+    if (message.from?.id === ctx.me?.id) return;
+    if (process.env.OWNER_ID && String(message.from?.id) === String(process.env.OWNER_ID)) return;
+    if (message.business_connection_id) {
+      const ownerId = await getBusinessOwnerId(ctx, message.business_connection_id);
+      if (ownerId && message.from?.id === ownerId) return;
+    }
   }
-  if (text === '/unmute') {
-    mutedChats.delete(chatId);
-    await ctx.reply('Kael auto-responder resumed.');
+
+  // Do NOT let the LLM process command messages (e.g. /mute, /status, or unknown /commands)
+  if (text.startsWith('/')) {
+    if (isBusiness) {
+      await handleBusinessCommand(ctx, text);
+    }
     return;
   }
 
+  // Check if chat is currently muted
   if (isChatMuted(chatId)) return;
-
-  // Prevent replying to own outgoing business messages
-  if (isBusiness && message.from.id === ctx.me.id) {
-    return;
-  }
 
   const formattedUserMessage = isGroup ? `${senderName}: ${text}` : text;
   saveMessage(chatId, 'user', formattedUserMessage);
 
+  // In groups, require explicit mention, reply to bot, or bot name reference
   if (isGroup && !isBusiness) {
-    const isMentioned = text.includes(`@${ctx.me.username}`);
-    const isReplyToBot = message.reply_to_message?.from?.id === ctx.me.id;
+    const isMentioned = ctx.me?.username ? text.includes(`@${ctx.me.username}`) : false;
+    const isReplyToBot = message.reply_to_message?.from?.id === ctx.me?.id;
     const nameMentioned = /\bkael\b/i.test(text);
 
     if (!isMentioned && !isReplyToBot && !nameMentioned) return;
   }
 
-  await new Promise((resolve) => setTimeout(resolve, 3000));
-  await ctx.replyWithChatAction('typing');
+  // Send typing action
+  try {
+    if (isBusiness && message.business_connection_id) {
+      await ctx.api.sendChatAction(chatId, 'typing', {
+        business_connection_id: message.business_connection_id,
+      });
+    } else {
+      await ctx.replyWithChatAction('typing');
+    }
+  } catch (err) {
+    // Non-fatal if chat action cannot be sent
+  }
 
-  const history = getChatHistory(chatId, config.maxContextMessages);
+  const history = getChatHistory(chatId, config.maxContextMessages || 12);
 
   try {
     const aiReply = await generateResponse(history);
@@ -115,30 +457,86 @@ async function handleIncomingMessage(ctx, isBusiness = false) {
 
       const currentOptions = {
         ...replyOptions,
-        ...(isFirst ? { reply_parameters: { message_id: message.message_id } } : {}),
+        ...(isFirst && message.message_id ? { reply_parameters: { message_id: message.message_id } } : {}),
       };
 
       try {
         await ctx.api.sendMessage(chatId, chunk, currentOptions);
       } catch (replyError) {
-        // Fallback without reply_parameters if the original message was deleted/missing
+        // Fallback without reply_parameters if the original message was deleted or inaccessible
         await ctx.api.sendMessage(chatId, chunk, replyOptions);
       }
     }
   } catch (error) {
-    console.error('LLM Error:', error);
+    console.error('LLM Generation/Delivery Error:', error.message);
   }
 }
 
 bot.on('message:text', (ctx) => handleIncomingMessage(ctx, false));
 bot.on('business_message', (ctx) => handleIncomingMessage(ctx, true));
 
-// Hardened HTTP server for UptimeRobot
-const port = process.env.PORT || 10000;
-http.createServer((req, res) => {
-  res.writeHead(200, { 'Content-Type': 'text/plain' });
-  res.end('Kael Secretary Engine Active');
-}).listen(port, '0.0.0.0');
+/**
+ * Register native bot command menus with scoped visibility:
+ * 1. BotCommandScopeAllPrivateChats: Show full menu in 1-on-1 private chats.
+ * 2. BotCommandScopeAllChatAdministrators: Show management & help commands to admins in groups.
+ */
+async function registerCommands() {
+  const privateCommands = [
+    { command: 'start', description: 'Overview and welcome intro' },
+    { command: 'about', description: 'About Kael and developer credits' },
+    { command: 'help', description: 'Commands guide & developer support' },
+    { command: 'status', description: 'View uptime, Groq latency, and stats' },
+    { command: 'mute', description: 'Mute auto-responses for 30 minutes' },
+    { command: 'unmute', description: 'Resume auto-responses immediately' },
+    { command: 'toggle', description: 'Toggle 1-hour mute on/off' },
+    { command: 'clear', description: 'Clear conversational context' },
+  ];
 
-bot.start();
-console.log('Kael is up and running on Telegram...');
+  const adminCommands = [
+    { command: 'help', description: 'Commands guide & developer support' },
+    { command: 'status', description: 'View uptime, Groq latency, and stats' },
+    { command: 'mute', description: 'Mute auto-responses for 30 minutes' },
+    { command: 'unmute', description: 'Resume auto-responses immediately' },
+    { command: 'toggle', description: 'Toggle 1-hour mute on/off' },
+    { command: 'clear', description: 'Clear conversational context' },
+    { command: 'about', description: 'About Kael and developer credits' },
+  ];
+
+  try {
+    await bot.api.setMyCommands(privateCommands, {
+      scope: { type: 'all_private_chats' },
+    });
+    await bot.api.setMyCommands(adminCommands, {
+      scope: { type: 'all_chat_administrators' },
+    });
+    console.log('Telegram native command menus registered successfully.');
+  } catch (err) {
+    console.error('Failed to register Telegram bot commands:', err.message);
+  }
+}
+
+// Background HTTP server for UptimeRobot keep-alive pings on Render
+const port = process.env.PORT || 10000;
+http
+  .createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('Kael Secretary Engine Active');
+  })
+  .listen(port, '0.0.0.0', () => {
+    console.log(`Keep-alive HTTP server listening on 0.0.0.0:${port}`);
+  });
+
+// Dynamic startup routine
+async function startBot() {
+  await registerCommands();
+  bot.start({
+    onStart: (botInfo) => {
+      console.log(`Kael (@${botInfo.username}) is up and running on Telegram...`);
+    },
+  });
+}
+
+startBot().catch((err) => {
+  console.error('Fatal error starting Kael:', err);
+  process.exit(1);
+});

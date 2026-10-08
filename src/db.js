@@ -14,6 +14,7 @@ db.exec(`
 
 const insertStmt = db.prepare('INSERT INTO messages (chat_id, role, content) VALUES (?, ?, ?)');
 const getHistoryStmt = db.prepare('SELECT role, content FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT ?');
+const clearHistoryStmt = db.prepare('DELETE FROM messages WHERE chat_id = ?');
 
 export function saveMessage(chatId, role, content) {
   insertStmt.run(String(chatId), role, content);
@@ -22,4 +23,8 @@ export function saveMessage(chatId, role, content) {
 export function getChatHistory(chatId, limit = 10) {
   const rows = getHistoryStmt.all(String(chatId), limit);
   return rows.reverse();
+}
+
+export function clearChatHistory(chatId) {
+  clearHistoryStmt.run(String(chatId));
 }
