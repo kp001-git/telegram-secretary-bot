@@ -12,27 +12,32 @@ function requiresWebSearch(text) {
   const searchKeywords = [
     'score', 'match', 'cricket', 'ipl', 'movie', 'actor', 'imdb', 'rating',
     'attack', 'terrorist', 'history', 'case', 'incident', 'news', 'latest',
-    'who is', 'what happened', 'stats', 'released'
+    'who is', 'what happened', 'stats', 'released', 'today', 'yesterday'
   ];
   return searchKeywords.some((keyword) => text.toLowerCase().includes(keyword));
 }
 
-// Perform web search using Tavily REST API directly
+// Perform web search using Tavily REST API with an explicit 8s timeout
 async function fetchTavilySearch(query) {
   if (!config.tavilyApiKey) return '';
 
   try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
+
     const response = await fetch('https://api.tavily.com/search', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         api_key: config.tavilyApiKey,
-        query: query,
+        query: query.replace(/[?!]/g, '').trim(),
         max_results: 3,
+        search_depth: 'basic',
       }),
+      signal: controller.signal,
     });
+
+    clearTimeout(timeoutId);
 
     const data = await response.json();
     if (data.results && data.results.length > 0) {
@@ -41,7 +46,7 @@ async function fetchTavilySearch(query) {
         .join('\n---\n');
     }
   } catch (err) {
-    console.error('Tavily Fetch Error:', err);
+    console.error('Tavily Search Skipped/Failed:', err.name === 'AbortError' ? 'Search Timed Out' : err.message);
   }
   return '';
 }
@@ -62,16 +67,16 @@ export async function generateResponse(chatHistory) {
   if (webSearchData) {
     contextMessages.push({
       role: 'system',
-      content: `[REAL-TIME SEARCH FACTS (Use these facts to be accurate, but stay strictly in character as Kael)]:\n${webSearchData}`,
+      content: `[REAL-TIME VERIFIED FACTS (Integrate naturally, stay in character as Kael)]:\n${webSearchData}`,
     });
   }
 
   const completion = await groq.chat.completions.create({
     model: config.modelName,
     messages: contextMessages,
-    temperature: 0.8,
-    max_tokens: 350,
+    temperature: 0.7,
+    max_tokens: 800,
   });
 
-  return completion.choices[0].message.content || '...';
+  return completion.choices[0]?.message?.content || '...';
 }
