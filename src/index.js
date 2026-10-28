@@ -485,41 +485,57 @@ bot.on('business_message', (ctx) => handleIncomingMessage(ctx, true));
 
 /**
  * Register native bot command menus with scoped visibility:
- * 1. BotCommandScopeAllPrivateChats: Show full menu in 1-on-1 private chats.
- * 2. BotCommandScopeAllChatAdministrators: Show management & help commands to admins in groups.
+ * 1. Default: Global fallback command list.
+ * 2. BotCommandScopeAllPrivateChats: Show full menu in 1-on-1 private chats.
+ * 3. BotCommandScopeAllChatAdministrators: Show management & help commands to admins in groups.
+ * 4. BotCommandScopeAllGroupChats: Show contest & help commands in groups.
  */
 async function registerCommands() {
-  const privateCommands = [
+  const defaultCommands = [
     { command: 'start', description: 'Overview and welcome intro' },
+    { command: 'help', description: 'Display command manual & support' },
+    { command: 'johnmay', description: 'Start  Contest (0–100)' },
+    { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
     { command: 'about', description: 'About Kael and developer credits' },
-    { command: 'help', description: 'Commands guide & developer support' },
-    { command: 'johnmay', description: 'Keynesian Beauty Contest (0-100)' },
-    { command: 'johnmayleaderboard', description: 'Beauty contest leaderboard' },
-    { command: 'status', description: 'View uptime, Groq latency, and stats' },
-    { command: 'mute', description: 'Mute auto-responses for 30 minutes' },
+    { command: 'status', description: 'System diagnostics & health' },
+    { command: 'mute', description: 'Pause auto-responses for 30m' },
     { command: 'unmute', description: 'Resume auto-responses immediately' },
-    { command: 'toggle', description: 'Toggle 1-hour mute on/off' },
-    { command: 'clear', description: 'Clear conversational context' },
+    { command: 'toggle', description: 'Toggle 1-hour auto-response mute' },
+    { command: 'clear', description: 'Wipe chat memory' },
   ];
 
+  const privateCommands = [...defaultCommands];
+
   const adminCommands = [
-    { command: 'help', description: 'Commands guide & developer support' },
-    { command: 'johnmay', description: 'Keynesian Beauty Contest (0-100)' },
-    { command: 'johnmayleaderboard', description: 'Beauty contest leaderboard' },
-    { command: 'status', description: 'View uptime, Groq latency, and stats' },
-    { command: 'mute', description: 'Mute auto-responses for 30 minutes' },
+    { command: 'help', description: 'Display command manual & support' },
+    { command: 'johnmay', description: 'Start  Contest (0–100)' },
+    { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
+    { command: 'status', description: 'System diagnostics & health' },
+    { command: 'mute', description: 'Pause auto-responses for 30m' },
     { command: 'unmute', description: 'Resume auto-responses immediately' },
-    { command: 'toggle', description: 'Toggle 1-hour mute on/off' },
-    { command: 'clear', description: 'Clear conversational context' },
+    { command: 'toggle', description: 'Toggle 1-hour auto-response mute' },
+    { command: 'clear', description: 'Wipe chat memory' },
     { command: 'about', description: 'About Kael and developer credits' },
+  ];
+
+  const groupCommands = [
+    { command: 'help', description: 'Display command manual & support' },
+    { command: 'johnmay', description: 'Start  Contest (0–100)' },
+    { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
   ];
 
   try {
+    await bot.api.setMyCommands(defaultCommands, {
+      scope: { type: 'default' },
+    });
     await bot.api.setMyCommands(privateCommands, {
       scope: { type: 'all_private_chats' },
     });
     await bot.api.setMyCommands(adminCommands, {
       scope: { type: 'all_chat_administrators' },
+    });
+    await bot.api.setMyCommands(groupCommands, {
+      scope: { type: 'all_group_chats' },
     });
     console.log('Telegram native command menus registered successfully.');
   } catch (err) {
