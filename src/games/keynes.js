@@ -72,11 +72,23 @@ export const games = new Map();
 export const userStateMap = new Map();
 
 /**
- * Safely escape Telegram legacy Markdown characters.
+ * Safely escape HTML characters for Telegram parse_mode: 'HTML'.
  */
-function escapeMarkdown(text) {
+function escapeHtml(text) {
   if (!text) return '';
-  return String(text).replace(/([_*`\[])/g, '\\$1');
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+/**
+ * Create a clickable Telegram profile link that opens the user's profile on tap.
+ */
+function userLink(userId, name) {
+  const safeName = escapeHtml(name || 'Anonymous');
+  if (!userId) return safeName;
+  return `<a href="tg://user?id=${userId}">${safeName}</a>`;
 }
 
 /**
@@ -93,27 +105,27 @@ async function getBotUsername(ctx) {
 }
 
 /**
- * Render the lobby message body.
+ * Render the lobby message body with quote UI and clickable profile links.
  */
 function renderLobbyMessage(session) {
   const count = session.picks.size;
   const participantLines =
     count > 0
       ? Array.from(session.picks.values())
-          .map((p) => `• ${escapeMarkdown(p.name)} (Picked)`)
+          .map((p) => `• ${userLink(p.userId, p.name)} <i>(Picked)</i>`)
           .join('\n')
-      : '(No participants yet)';
+      : '• <i>No picks yet. Tap below to pick!</i>';
 
   return [
-    '✦ KEYNESIAN BEAUTY CONTEST ✦',
-    `Host: ${escapeMarkdown(session.hostName)}`,
-    'Rules: Guess 2/3 of the group average (0–100).',
-    'Status: Open (Picks are secret!)',
+    '✦ <b>KEYNES</b>',
+    '<blockquote><b>Host:</b> ' + userLink(session.hostUserId, session.hostName),
+    '<b>Rule:</b> Guess ⅔ of the group average (0–100).',
+    '<b>Status:</b> Open <i>(Picks are secret!)</i>',
     '',
-    `Participants (${count}):`,
+    `<b>Participants (${count}):</b>`,
     participantLines,
     '',
-    '⏳ Auto-closes in 10 minutes.',
+    '⏳ Auto-closes in 10 minutes.</blockquote>',
   ].join('\n');
 }
 
@@ -148,7 +160,7 @@ function scheduleLobbyUpdate(session, api, botUsername) {
     try {
       await api.editMessageText(session.chatId, session.messageId, text, {
         reply_markup: keyboard,
-        parse_mode: 'Markdown',
+        parse_mode: 'HTML',
       });
     } catch (err) {
       if (!err.message?.includes('message is not modified')) {
@@ -170,15 +182,15 @@ keynesComposer.command('johnmay', async (ctx) => {
   const hostName = ctx.from?.first_name || 'Host';
 
   const lobbyText = [
-    '✦ KEYNESIAN BEAUTY CONTEST ✦',
-    `Host: ${escapeMarkdown(hostName)}`,
-    'Rules: Guess 2/3 of the group average (0–100).',
-    'Status: Open (Picks are secret!)',
+    '✦ <b>KEYNES</b>',
+    '<blockquote><b>Host:</b> ' + userLink(hostUserId, hostName),
+    '<b>Rule:</b> Guess ⅔ of the group average (0–100).',
+    '<b>Status:</b> Open <i>(Picks are secret!)</i>',
     '',
-    'Participants (0):',
-    '(No participants yet)',
+    '<b>Participants (0):</b>',
+    '• <i>No picks yet. Tap below to pick!</i>',
     '',
-    '⏳ Auto-closes in 10 minutes.',
+    '⏳ Auto-closes in 10 minutes.</blockquote>',
   ].join('\n');
 
   const keyboard = buildLobbyKeyboard(gameId, botUsername);
@@ -187,7 +199,7 @@ keynesComposer.command('johnmay', async (ctx) => {
   try {
     sentMessage = await ctx.reply(lobbyText, {
       reply_markup: keyboard,
-      parse_mode: 'Markdown',
+      parse_mode: 'HTML',
     });
   } catch (err) {
     console.error('Failed to send Keynes lobby:', err.message);
@@ -215,7 +227,8 @@ keynesComposer.command('johnmay', async (ctx) => {
       await ctx.api.editMessageText(
         session.chatId,
         session.messageId,
-        '⏰ Game expired after 10 minutes without reveal.'
+        '✦ <b>KEYNES</b>\n<blockquote>⏰ Game expired after 10 minutes without reveal.</blockquote>',
+        { parse_mode: 'HTML' }
       );
     } catch (err) {
       // Suppress if message inaccessible or deleted
@@ -239,12 +252,18 @@ keynesComposer.command('start', async (ctx, next) => {
       session.status !== 'open' ||
       Date.now() - session.createdAt > 10 * 60 * 1000
     ) {
-      await ctx.reply('⚠️ This game session has ended, expired, or does not exist.');
+      await ctx.reply(
+        '✦ <b>KEYNES</b>\n<blockquote>⚠️ This game session has ended, expired, or does not exist.</blockquote>',
+        { parse_mode: 'HTML' }
+      );
       return;
     }
 
     userStateMap.set(ctx.from.id, { awaitingPickFor: gameId });
-    await ctx.reply('Enter your secret pick as an integer from 0 to 100:');
+    await ctx.reply(
+      '✦ <b>KEYNES</b>\n<blockquote>Enter your secret pick as an integer from <b>0 to 100</b>:</blockquote>',
+      { parse_mode: 'HTML' }
+    );
     return;
   }
 
@@ -263,25 +282,36 @@ keynesComposer.on('message:text', async (ctx, next) => {
 
       if (text === '/cancel') {
         userStateMap.delete(userId);
-        await ctx.reply('❌ Pick submission cancelled.');
+        await ctx.reply('✦ <b>KEYNES</b>\n<blockquote>❌ Pick submission cancelled.</blockquote>', {
+          parse_mode: 'HTML',
+        });
         return;
       }
 
       if (!/^\d+$/.test(text)) {
-        await ctx.reply('⚠️ Please enter a valid whole number between 0 and 100:');
+        await ctx.reply(
+          '✦ <b>KEYNES</b>\n<blockquote>⚠️ Please enter a valid whole number between <b>0 and 100</b>:</blockquote>',
+          { parse_mode: 'HTML' }
+        );
         return;
       }
 
       const pick = parseInt(text, 10);
       if (pick < 0 || pick > 100) {
-        await ctx.reply('⚠️ Please enter a valid whole number between 0 and 100:');
+        await ctx.reply(
+          '✦ <b>KEYNES</b>\n<blockquote>⚠️ Please enter a valid whole number between <b>0 and 100</b>:</blockquote>',
+          { parse_mode: 'HTML' }
+        );
         return;
       }
 
       const session = games.get(state.awaitingPickFor);
       if (!session || session.status !== 'open') {
         userStateMap.delete(userId);
-        await ctx.reply('⚠️ This game session has already ended or expired.');
+        await ctx.reply(
+          '✦ <b>KEYNES</b>\n<blockquote>⚠️ This game session has already ended or expired.</blockquote>',
+          { parse_mode: 'HTML' }
+        );
         return;
       }
 
@@ -299,9 +329,10 @@ keynesComposer.on('message:text', async (ctx, next) => {
 
       userStateMap.delete(userId);
 
-      await ctx.reply(`✅ Your pick of *${pick}* has been registered! Head back to the group.`, {
-        parse_mode: 'Markdown',
-      });
+      await ctx.reply(
+        `✦ <b>KEYNES</b>\n<blockquote>✅ Your pick of <b>${pick}</b> has been registered! Head back to the group.</blockquote>`,
+        { parse_mode: 'HTML' }
+      );
 
       const botUsername = await getBotUsername(ctx);
       scheduleLobbyUpdate(session, ctx.api, botUsername);
@@ -374,45 +405,51 @@ keynesComposer.callbackQuery(/^keynes_reveal_(.+)$/, async (ctx) => {
   // Assign ranking medals based on distinct delta ranks
   const uniqueDeltas = [...new Set(playersWithDelta.map((p) => p.delta))];
   const medalMap = new Map();
-  if (uniqueDeltas[0] !== undefined) medalMap.set(uniqueDeltas[0], '🥇');
-  if (uniqueDeltas[1] !== undefined) medalMap.set(uniqueDeltas[1], '🥈');
-  if (uniqueDeltas[2] !== undefined) medalMap.set(uniqueDeltas[2], '🥉');
+  if (uniqueDeltas[0] !== undefined) medalMap.set(uniqueDeltas[0], ' 🥇');
+  if (uniqueDeltas[1] !== undefined) medalMap.set(uniqueDeltas[1], ' 🥈');
+  if (uniqueDeltas[2] !== undefined) medalMap.set(uniqueDeltas[2], ' 🥉');
 
   const submissionLines = playersWithDelta
     .map((p) => {
       const medal = medalMap.get(p.delta) || '';
-      const medalSuffix = medal ? ` ${medal}` : '';
-      return `• ${escapeMarkdown(p.name)}: ${p.pick} (Δ ${p.delta.toFixed(2)})${medalSuffix}`;
+      return `${userLink(p.userId, p.name)} — <b>${p.pick}</b>${medal}`;
     })
     .join('\n');
 
-  const winnerNames = winners.map((w) => escapeMarkdown(w.name)).join(', ');
+  let winnerSummary = '';
+  if (winners.length === 1) {
+    winnerSummary = `${userLink(winners[0].userId, winners[0].name)} picked <b>${winners[0].pick}</b>\nClosest by <b>${minDelta.toFixed(2)}</b>`;
+  } else {
+    winnerSummary = `${winners.map((w) => `${userLink(w.userId, w.name)} picked <b>${w.pick}</b>`).join(', ')}\nClosest by <b>${minDelta.toFixed(2)}</b>`;
+  }
+
+  const winnerNames = winners.map((w) => userLink(w.userId, w.name)).join(', ');
 
   const resultsCard = [
-    '🏆 ✦ KEYNESIAN BEAUTY CONTEST RESULTS ✦ 🏆',
-    `Host: ${escapeMarkdown(session.hostName)}`,
-    `Total Players: ${count}`,
-    `Group Average: ${average.toFixed(2)}`,
-    `🎯 Target (2/3 of Avg): ${target.toFixed(2)}`,
-    '',
-    'Submissions:',
+    '✦ <b>KEYNES</b>',
+    '<blockquote><b>Picks</b>',
     submissionLines,
     '',
-    `👑 Winner(s): ${winnerNames}!`,
-    "Congratulations on reading the crowd's mind.",
+    `<b>${count} players</b>`,
+    `Average <b>${average.toFixed(2)}</b>`,
+    `⅔ target <b>${target.toFixed(2)}</b>`,
+    '',
+    winnerSummary,
+    `👑 <b>Winner${winners.length > 1 ? 's' : ''}:</b> ${winnerNames}`,
+    "<i>Congratulations on reading the crowd's mind.</i></blockquote>",
   ].join('\n');
 
   await ctx.answerCallbackQuery({ text: 'Results revealed!' });
 
   try {
     await ctx.api.editMessageText(session.chatId, session.messageId, resultsCard, {
-      parse_mode: 'Markdown',
+      parse_mode: 'HTML',
     });
   } catch (err) {
     if (!err.message?.includes('message is not modified')) {
       console.error('Failed to edit Keynes results message:', err.message);
       try {
-        await ctx.reply(resultsCard, { parse_mode: 'Markdown' });
+        await ctx.reply(resultsCard, { parse_mode: 'HTML' });
       } catch {}
     }
   }
@@ -447,7 +484,12 @@ keynesComposer.callbackQuery(/^keynes_cancel_(.+)$/, async (ctx) => {
   await ctx.answerCallbackQuery({ text: 'Game cancelled.' });
 
   try {
-    await ctx.api.editMessageText(session.chatId, session.messageId, '🚫 Game cancelled by host.');
+    await ctx.api.editMessageText(
+      session.chatId,
+      session.messageId,
+      '✦ <b>KEYNES</b>\n<blockquote>🚫 Game cancelled by host.</blockquote>',
+      { parse_mode: 'HTML' }
+    );
   } catch (err) {
     if (!err.message?.includes('message is not modified')) {
       console.error('Failed to edit Keynes cancel message:', err.message);
@@ -474,33 +516,46 @@ keynesComposer.command(['johnmayleaderboard', 'johnmayLeaderboard'], async (ctx)
 
   if (!rows || rows.length === 0) {
     const emptyMsg = [
-      '🏆 Keynesian Beauty Contest Leaderboard',
-      '━━━━━━━━━━━━━━━━━━━━━',
-      'No games recorded yet. Start one with /johnmay!',
-      '━━━━━━━━━━━━━━━━━━━━━',
+      '✦ <b>KEYNES LEADERBOARD</b>',
+      '<blockquote>No games recorded yet. Start one with /johnmay!</blockquote>',
     ].join('\n');
-    await ctx.reply(emptyMsg);
+    await ctx.reply(emptyMsg, { parse_mode: 'HTML' });
     return;
   }
 
-  const medals = ['🥇', '🥈', '🥉'];
-  const lines = rows.map((row, index) => {
-    const prefix = medals[index] || `${index + 1}.`;
-    const displayName = escapeMarkdown(
-      row.full_name || (row.username ? `@${row.username}` : 'Anonymous')
-    );
-    const winWord = row.wins === 1 ? 'Win' : 'Wins';
-    const gameWord = row.games_played === 1 ? 'game' : 'games';
-    return `${prefix} ${displayName} — ${row.wins} ${winWord} (${row.games_played} ${gameWord})`;
-  });
+  // Split into Top 3 and Ranks 4-10
+  const top3 = rows.slice(0, 3);
+  const remaining = rows.slice(3);
 
-  const card = [
-    '🏆 Keynesian Beauty Contest Leaderboard',
-    '━━━━━━━━━━━━━━━━━━━━━',
-    ...lines,
-    '━━━━━━━━━━━━━━━━━━━━━',
-  ].join('\n');
+  const top3Lines = top3
+    .map((row) => {
+      const name = row.full_name || (row.username ? `@${row.username}` : 'Anonymous');
+      const winWord = row.wins === 1 ? 'Win' : 'Wins';
+      const gameWord = row.games_played === 1 ? 'game' : 'games';
+      return `★ ${userLink(row.user_id, name)} — <b>+${row.wins} ${winWord}</b> (${row.games_played} ${gameWord})`;
+    })
+    .join('\n');
 
-  await ctx.reply(card, { parse_mode: 'Markdown' });
+  const cardParts = [
+    '✦ <b>KEYNES LEADERBOARD</b>',
+    '<blockquote>Top 10 Keynes thinkers. Reading the crowd\'s mind.</blockquote>',
+    '',
+    `<blockquote>${top3Lines}</blockquote>`,
+  ];
+
+  if (remaining.length > 0) {
+    const restLines = remaining
+      .map((row, index) => {
+        const rank = index + 4;
+        const name = row.full_name || (row.username ? `@${row.username}` : 'Anonymous');
+        const winWord = row.wins === 1 ? 'Win' : 'Wins';
+        const gameWord = row.games_played === 1 ? 'game' : 'games';
+        return `${rank}) ${userLink(row.user_id, name)} — <b>+${row.wins} ${winWord}</b> (${row.games_played} ${gameWord})`;
+      })
+      .join('\n');
+
+    cardParts.push('', `<blockquote>${restLines}</blockquote>`);
+  }
+
+  await ctx.reply(cardParts.join('\n'), { parse_mode: 'HTML' });
 });
-
