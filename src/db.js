@@ -1,30 +1,63 @@
-import Database from 'better-sqlite3';
+import 'dotenv/config';
+import { createClient } from '@libsql/client';
 
-const db = new Database('memory.db');
+export const db = createClient({
+  url: process.env.TURSO_DATABASE_URL || 'file:memory.db',
+  authToken: process.env.TURSO_AUTH_TOKEN,
+});
 
-db.exec(`
+// Initialize tables once on startup
+await db.execute(`
   CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     chat_id TEXT NOT NULL,
     role TEXT NOT NULL,
     content TEXT NOT NULL,
     timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-  )
+  );
 `);
 
-const insertStmt = db.prepare('INSERT INTO messages (chat_id, role, content) VALUES (?, ?, ?)');
-const getHistoryStmt = db.prepare('SELECT role, content FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT ?');
-const clearHistoryStmt = db.prepare('DELETE FROM messages WHERE chat_id = ?');
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS keynes_leaderboard (
+    user_id INTEGER PRIMARY KEY,
+    username TEXT,
+    full_name TEXT,
+    wins INTEGER DEFAULT 0,
+    games_played INTEGER DEFAULT 0
+  );
+`);
 
-export function saveMessage(chatId, role, content) {
-  insertStmt.run(String(chatId), role, content);
+export async function saveMessage(chatId, role, content) {
+  try {
+    await db.execute({
+      sql: 'INSERT INTO messages (chat_id, role, content) VALUES (?, ?, ?)',
+      args: [String(chatId), role, content],
+    });
+  } catch (err) {
+    console.error('Failed to save message:', err.message);
+  }
 }
 
-export function getChatHistory(chatId, limit = 10) {
-  const rows = getHistoryStmt.all(String(chatId), limit);
-  return rows.reverse();
+export async function getChatHistory(chatId, limit = 10) {
+  try {
+    const result = await db.execute({
+      sql: 'SELECT role, content FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT ?',
+      args: [String(chatId), limit],
+    });
+    return Array.from(result.rows).reverse();
+  } catch (err) {
+    console.error('Failed to get chat history:', err.message);
+    return [];
+  }
 }
 
-export function clearChatHistory(chatId) {
-  clearHistoryStmt.run(String(chatId));
+export async function clearChatHistory(chatId) {
+  try {
+    await db.execute({
+      sql: 'DELETE FROM messages WHERE chat_id = ?',
+      args: [String(chatId)],
+    });
+  } catch (err) {
+    console.error('Failed to clear chat history:', err.message);
+  }
 }

@@ -3,6 +3,7 @@ import { Bot } from 'grammy';
 import { config } from './config.js';
 import { saveMessage, getChatHistory, clearChatHistory } from './db.js';
 import { generateResponse, botMetrics } from './llm.js';
+import { keynesComposer } from './games/keynes.js';
 
 if (!config.telegramToken || !config.groqApiKey) {
   console.error('Error: Missing TELEGRAM_BOT_TOKEN or GROQ_API_KEY in environment.');
@@ -223,6 +224,10 @@ async function executeHelp(ctx) {
     '• /toggle — Toggle 1-hour auto-response mute on/off',
     '• /clear — Wipe conversational memory for this chat',
     '',
+    '*Mini-Games:*',
+    '• /johnmay — Keynesian Beauty Contest (0–100)',
+    '• /johnmayleaderboard — Beauty contest leaderboard',
+    '',
     '━━━━━━━━━━━━━━━━━━━━',
     '👨‍💻 *Developer:* @souldumpp',
     '💬 *Need a custom Telegram bot or have questions?* DM @souldumpp',
@@ -278,9 +283,12 @@ async function executeToggle(ctx) {
 
 async function executeClear(ctx) {
   const chatId = String(getChatId(ctx));
-  clearChatHistory(chatId);
+  await clearChatHistory(chatId);
   await sendReply(ctx, '🧹 Conversational context cleared for this chat.');
 }
+
+// Mount modular mini-games
+bot.use(keynesComposer);
 
 // Register Telegram command listeners
 bot.command('start', executeStart);
@@ -414,7 +422,7 @@ async function handleIncomingMessage(ctx, isBusiness = false) {
   if (isChatMuted(chatId)) return;
 
   const formattedUserMessage = isGroup ? `${senderName}: ${text}` : text;
-  saveMessage(chatId, 'user', formattedUserMessage);
+  await saveMessage(chatId, 'user', formattedUserMessage);
 
   // In groups, require explicit mention, reply to bot, or bot name reference
   if (isGroup && !isBusiness) {
@@ -438,11 +446,11 @@ async function handleIncomingMessage(ctx, isBusiness = false) {
     // Non-fatal if chat action cannot be sent
   }
 
-  const history = getChatHistory(chatId, config.maxContextMessages || 12);
+  const history = await getChatHistory(chatId, config.maxContextMessages || 12);
 
   try {
     const aiReply = await generateResponse(history);
-    saveMessage(chatId, 'assistant', aiReply);
+    await saveMessage(chatId, 'assistant', aiReply);
 
     const replyOptions = {};
     if (isBusiness && message.business_connection_id) {
@@ -485,6 +493,8 @@ async function registerCommands() {
     { command: 'start', description: 'Overview and welcome intro' },
     { command: 'about', description: 'About Kael and developer credits' },
     { command: 'help', description: 'Commands guide & developer support' },
+    { command: 'johnmay', description: 'Keynesian Beauty Contest (0-100)' },
+    { command: 'johnmayleaderboard', description: 'Beauty contest leaderboard' },
     { command: 'status', description: 'View uptime, Groq latency, and stats' },
     { command: 'mute', description: 'Mute auto-responses for 30 minutes' },
     { command: 'unmute', description: 'Resume auto-responses immediately' },
@@ -494,6 +504,8 @@ async function registerCommands() {
 
   const adminCommands = [
     { command: 'help', description: 'Commands guide & developer support' },
+    { command: 'johnmay', description: 'Keynesian Beauty Contest (0-100)' },
+    { command: 'johnmayleaderboard', description: 'Beauty contest leaderboard' },
     { command: 'status', description: 'View uptime, Groq latency, and stats' },
     { command: 'mute', description: 'Mute auto-responses for 30 minutes' },
     { command: 'unmute', description: 'Resume auto-responses immediately' },
