@@ -165,6 +165,8 @@ function scheduleLobbyUpdate(session, api, botUsername) {
       await api.editMessageText(session.chatId, session.messageId, text, {
         reply_markup: keyboard,
         parse_mode: 'HTML',
+        link_preview_options: { is_disabled: true },
+        disable_web_page_preview: true,
       });
     } catch (err) {
       if (!err.message?.includes('message is not modified')) {
@@ -206,6 +208,8 @@ keynesComposer.command('johnmay', async (ctx) => {
     sentMessage = await ctx.reply(lobbyText, {
       reply_markup: keyboard,
       parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      disable_web_page_preview: true,
     });
   } catch (err) {
     console.error('Failed to send Keynes lobby:', err.message);
@@ -452,12 +456,18 @@ keynesComposer.callbackQuery(/^keynes_reveal_(.+)$/, async (ctx) => {
   try {
     await ctx.api.editMessageText(session.chatId, session.messageId, resultsCard, {
       parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      disable_web_page_preview: true,
     });
   } catch (err) {
     if (!err.message?.includes('message is not modified')) {
       console.error('Failed to edit Keynes results message:', err.message);
       try {
-        await ctx.reply(resultsCard, { parse_mode: 'HTML' });
+        await ctx.reply(resultsCard, {
+          parse_mode: 'HTML',
+          link_preview_options: { is_disabled: true },
+          disable_web_page_preview: true,
+        });
       } catch {}
     }
   }
@@ -529,7 +539,11 @@ keynesComposer.command(['johnmayleaderboard', 'johnmayLeaderboard'], async (ctx)
       '',
       DEV_FOOTER,
     ].join('\n');
-    await ctx.reply(emptyMsg, { parse_mode: 'HTML' });
+    await ctx.reply(emptyMsg, {
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      disable_web_page_preview: true,
+    });
     return;
   }
 
@@ -569,5 +583,9 @@ keynesComposer.command(['johnmayleaderboard', 'johnmayLeaderboard'], async (ctx)
 
   cardParts.push('', DEV_FOOTER);
 
-  await ctx.reply(cardParts.join('\n'), { parse_mode: 'HTML' });
+  await ctx.reply(cardParts.join('\n'), {
+    parse_mode: 'HTML',
+    link_preview_options: { is_disabled: true },
+    disable_web_page_preview: true,
+  });
 });
