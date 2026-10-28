@@ -71,6 +71,8 @@ export async function recordGameResults(participants, winnerSet) {
 export const games = new Map();
 export const userStateMap = new Map();
 
+const DEV_FOOTER = 'dev: <a href="https://t.me/souldumpp">Soul</a>';
+
 /**
  * Safely escape HTML characters for Telegram parse_mode: 'HTML'.
  */
@@ -126,6 +128,8 @@ function renderLobbyMessage(session) {
     participantLines,
     '',
     '⏳ Auto-closes in 10 minutes.</blockquote>',
+    '',
+    DEV_FOOTER,
   ].join('\n');
 }
 
@@ -191,6 +195,8 @@ keynesComposer.command('johnmay', async (ctx) => {
     '• <i>No picks yet. Tap below to pick!</i>',
     '',
     '⏳ Auto-closes in 10 minutes.</blockquote>',
+    '',
+    DEV_FOOTER,
   ].join('\n');
 
   const keyboard = buildLobbyKeyboard(gameId, botUsername);
@@ -437,6 +443,8 @@ keynesComposer.callbackQuery(/^keynes_reveal_(.+)$/, async (ctx) => {
     winnerSummary,
     `👑 <b>Winner${winners.length > 1 ? 's' : ''}:</b> ${winnerNames}`,
     "<i>Congratulations on reading the crowd's mind.</i></blockquote>",
+    '',
+    DEV_FOOTER,
   ].join('\n');
 
   await ctx.answerCallbackQuery({ text: 'Results revealed!' });
@@ -518,6 +526,8 @@ keynesComposer.command(['johnmayleaderboard', 'johnmayLeaderboard'], async (ctx)
     const emptyMsg = [
       '✦ <b>KEYNES LEADERBOARD</b>',
       '<blockquote>No games recorded yet. Start one with /johnmay!</blockquote>',
+      '',
+      DEV_FOOTER,
     ].join('\n');
     await ctx.reply(emptyMsg, { parse_mode: 'HTML' });
     return;
@@ -556,6 +566,8 @@ keynesComposer.command(['johnmayleaderboard', 'johnmayLeaderboard'], async (ctx)
 
     cardParts.push('', `<blockquote>${restLines}</blockquote>`);
   }
+
+  cardParts.push('', DEV_FOOTER);
 
   await ctx.reply(cardParts.join('\n'), { parse_mode: 'HTML' });
 });
