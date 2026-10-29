@@ -1,11 +1,21 @@
 import crypto from 'crypto';
 import { Composer, InlineKeyboard } from 'grammy';
+import OpenAI from 'openai';
 import { db } from '../db.js';
+import { config } from '../config.js';
 
 export const keynesComposer = new Composer();
 
+// Optional Groq LLM instance for witty Kael game roasts
+const groq = config.groqApiKey
+  ? new OpenAI({
+      apiKey: config.groqApiKey,
+      baseURL: 'https://api.groq.com/openai/v1',
+    })
+  : null;
+
 /**
- * Initialize or ensure the Keynesian Beauty Contest database table exists.
+ * Initialize or ensure the Keynesian Beauty Contest database tables exist.
  */
 export async function initKeynesDb(database = db) {
   if (typeof database.execute === 'function') {
@@ -18,14 +28,15 @@ export async function initKeynesDb(database = db) {
         games_played INTEGER DEFAULT 0
       );
     `);
-  } else if (typeof database.exec === 'function') {
-    database.exec(`
-      CREATE TABLE IF NOT EXISTS keynes_leaderboard (
-        user_id INTEGER PRIMARY KEY,
+    await database.execute(`
+      CREATE TABLE IF NOT EXISTS keynes_group_stats (
+        chat_id TEXT NOT NULL,
+        user_id INTEGER NOT NULL,
         username TEXT,
         full_name TEXT,
         wins INTEGER DEFAULT 0,
-        games_played INTEGER DEFAULT 0
+        games_played INTEGER DEFAULT 0,
+        PRIMARY KEY (chat_id, user_id)
       );
     `);
   }
@@ -33,13 +44,22 @@ export async function initKeynesDb(database = db) {
 
 export const setupKeynesDb = initKeynesDb;
 
+// Initialize on module load
+initKeynesDb().catch((err) => console.error('Failed to init Keynes DB:', err.message));
+
 /**
- * Record game results atomically in the database.
+ * Record game results atomically for both World and Group leaderboards.
  */
-export async function recordGameResults(participants, winnerSet) {
-  const statements = participants.map((p) => {
+export async function recordGameResults(chatId, participants, winnerSet) {
+  const statements = [];
+
+  for (const p of participants) {
     const isWinner = winnerSet.has(p.userId) ? 1 : 0;
-    return {
+    const username = p.username || null;
+    const fullName = p.fullName || p.name || 'Anonymous';
+
+    // 1. Global / World Leaderboard
+    statements.push({
       sql: `
         INSERT INTO keynes_leaderboard (user_id, username, full_name, wins, games_played)
         VALUES (?, ?, ?, ?, 1)
@@ -49,14 +69,25 @@ export async function recordGameResults(participants, winnerSet) {
           wins = keynes_leaderboard.wins + excluded.wins,
           games_played = keynes_leaderboard.games_played + 1
       `,
-      args: [
-        p.userId,
-        p.username || null,
-        p.fullName || p.name || 'Anonymous',
-        isWinner,
-      ],
-    };
-  });
+      args: [p.userId, username, fullName, isWinner],
+    });
+
+    // 2. Group Leaderboard (if chat exists)
+    if (chatId) {
+      statements.push({
+        sql: `
+          INSERT INTO keynes_group_stats (chat_id, user_id, username, full_name, wins, games_played)
+          VALUES (?, ?, ?, ?, ?, 1)
+          ON CONFLICT(chat_id, user_id) DO UPDATE SET
+            username = excluded.username,
+            full_name = excluded.full_name,
+            wins = keynes_group_stats.wins + excluded.wins,
+            games_played = keynes_group_stats.games_played + 1
+        `,
+        args: [String(chatId), p.userId, username, fullName, isWinner],
+      });
+    }
+  }
 
   if (statements.length > 0) {
     await db.batch(statements, 'write');
@@ -91,6 +122,97 @@ function userLink(userId, name) {
   const safeName = escapeHtml(name || 'Anonymous');
   if (!userId) return safeName;
   return `<a href="tg://user?id=${userId}">${safeName}</a>`;
+}
+
+/**
+ * Compute player badge and title based on their wins and games played.
+ */
+export function getPlayerBadge(wins = 0, gamesPlayed = 0) {
+  if (wins >= 20) return { icon: '👑', title: 'Grandmaster' };
+  if (wins >= 10) return { icon: '🧠', title: 'Mind Reader' };
+  if (wins >= 5) return { icon: '♟️', title: 'Strategist' };
+  if (wins >= 3) return { icon: '🎯', title: 'Sharp' };
+  if (wins >= 1) return { icon: '🎲', title: 'Contender' };
+  if (gamesPlayed >= 3 && wins === 0) return { icon: '🤡', title: 'Unlucky' };
+  return { icon: '🐣', title: 'Novice' };
+}
+
+/**
+ * Compute an award badge for the winner based on target accuracy.
+ */
+export function getMatchBadge(delta) {
+  if (delta === 0) return '🎯 Bullseye (Exact Match)';
+  if (delta <= 0.5) return '🎯 Dead Center';
+  if (delta <= 1.5) return '🧠 Telepathic';
+  if (delta <= 3.0) return '♟️ Calculated';
+  return '🏆 Crowd Whisperer';
+}
+
+/**
+ * Generate a witty, analytical Kael roast / commentary on the match results.
+ */
+async function generateKaelCommentary({ average, target, winners, outlier, count }) {
+  const fallbacks = [
+    outlier && outlier.pick >= 75
+      ? `${escapeHtml(outlier.name)} picked ${outlier.pick} in a ⅔ contest... wild optimism for completely ignoring game theory.`
+      : null,
+    outlier && outlier.pick <= 5 && target > 20
+      ? `${escapeHtml(outlier.name)} went straight to zero-level Nash equilibrium. Unfortunately for you, humans have egos.`
+      : null,
+    target >= 40
+      ? "An average this elevated proves everyone drastically overestimated each other's IQ."
+      : null,
+    target <= 15
+      ? 'Everyone tried to out-meta each other so aggressively you almost collapsed into single digits.'
+      : null,
+    winners.length > 1
+      ? 'A tied victory between mindreaders. You two shared a single brain cell this round.'
+      : `${escapeHtml(winners[0]?.name || 'Winner')} effortlessly anticipated the herd. Clean psychological work.`,
+    'A textbook study in mass coordination and mild chaos. Curious little specimens.',
+  ].filter(Boolean);
+
+  const defaultFallback = fallbacks[Math.floor(Math.random() * fallbacks.length)];
+
+  if (!groq) return defaultFallback;
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 3500);
+
+    const winnerStr = winners.map((w) => `${w.name} (picked ${w.pick})`).join(', ');
+    const outlierStr = outlier ? `${outlier.name} (picked ${outlier.pick})` : 'none';
+
+    const prompt = `You are Kael, a 22-year-old witty, nonchalant, lowkey cynical observer of internet chaos.
+A Keynesian Beauty Contest mini-game just concluded in a group chat (rule: players guess 0-100, target is 2/3 of average).
+Game stats:
+- Total Players: ${count}
+- Group Average: ${average.toFixed(2)}
+- 2/3 Target: ${target.toFixed(2)}
+- Winner(s): ${winnerStr}
+- Farthest Outlier: ${outlierStr}
+
+Write a sharp, punchy 1-2 sentence witty commentary or roast about how the players tried to read each other's minds. Keep it strictly under 25 words. Don't use quotation marks or intro phrases. Stay in character as Kael.`;
+
+    const res = await groq.chat.completions.create(
+      {
+        model: config.modelName || 'openai/gpt-oss-120b',
+        messages: [{ role: 'user', content: prompt }],
+        temperature: 0.8,
+        max_tokens: 60,
+      },
+      { signal: controller.signal }
+    );
+
+    clearTimeout(timeoutId);
+    const reply = res.choices?.[0]?.message?.content?.trim();
+    if (reply) {
+      return escapeHtml(reply.replace(/^["']|["']$/g, ''));
+    }
+  } catch (err) {
+    // Fall back cleanly if Groq API times out or errors
+  }
+
+  return defaultFallback;
 }
 
 /**
@@ -142,6 +264,107 @@ function buildLobbyKeyboard(gameId, botUsername) {
     .row()
     .text('🏆 Reveal Results', `keynes_reveal_${gameId}`)
     .text('❌ Cancel Game', `keynes_cancel_${gameId}`);
+}
+
+/**
+ * Construct the inline keyboard for the Group vs World Leaderboard.
+ */
+function buildLeaderboardKeyboard(chatId, activeView = 'group') {
+  const isGroup = activeView === 'group';
+  const targetId = chatId || 'global';
+  return new InlineKeyboard()
+    .text(isGroup ? '• 👥 Group •' : '👥 Group', `keynes_lb:group:${targetId}`)
+    .text(!isGroup ? '• 🌍 World •' : '🌍 World', `keynes_lb:world:${targetId}`);
+}
+
+/**
+ * Render the Leaderboard with Win Rate, Badges, and Group vs World support.
+ */
+async function renderLeaderboard(chatId, viewMode = 'group') {
+  let rows = [];
+  const isGroup = viewMode === 'group' && chatId && chatId !== 'global';
+
+  try {
+    if (isGroup) {
+      const res = await db.execute({
+        sql: `
+          SELECT user_id, username, full_name, wins, games_played
+          FROM keynes_group_stats
+          WHERE chat_id = ?
+          ORDER BY wins DESC, games_played ASC
+          LIMIT 10
+        `,
+        args: [String(chatId)],
+      });
+      rows = res.rows;
+    } else {
+      const res = await db.execute(`
+        SELECT user_id, username, full_name, wins, games_played
+        FROM keynes_leaderboard
+        ORDER BY wins DESC, games_played ASC
+        LIMIT 10
+      `);
+      rows = res.rows;
+    }
+  } catch (err) {
+    console.error('Failed to fetch Keynes leaderboard:', err.message);
+  }
+
+  const scopeLabel = isGroup ? 'GROUP' : 'WORLD';
+  const keyboard = buildLeaderboardKeyboard(chatId, viewMode);
+
+  if (!rows || rows.length === 0) {
+    const emptyText = [
+      `✦ <b>KEYNES LEADERBOARD — ${scopeLabel}</b>`,
+      `<blockquote>No games recorded in this ${isGroup ? 'group' : 'board'} yet. Start one with /johnmay!</blockquote>`,
+      '',
+      '<i>Switch views with the buttons below.</i>',
+      '',
+      DEV_FOOTER,
+    ].join('\n');
+    return { text: emptyText, keyboard };
+  }
+
+  const top3 = rows.slice(0, 3);
+  const remaining = rows.slice(3);
+
+  const top3Lines = top3
+    .map((row) => {
+      const name = row.full_name || (row.username ? `@${row.username}` : 'Anonymous');
+      const badge = getPlayerBadge(row.wins, row.games_played);
+      const wr = row.games_played > 0 ? Math.round((row.wins / row.games_played) * 100) : 0;
+      const winWord = row.wins === 1 ? 'Win' : 'Wins';
+      const gameWord = row.games_played === 1 ? 'game' : 'games';
+      return `★ ${userLink(row.user_id, name)} <i>(${badge.icon} ${badge.title})</i> — <b>+${row.wins} ${winWord}</b> (${row.games_played} ${gameWord} • ${wr}% WR)`;
+    })
+    .join('\n');
+
+  const cardParts = [
+    `✦ <b>KEYNES LEADERBOARD — ${scopeLabel}</b>`,
+    '<blockquote>Top 10 Keynes thinkers. Reading the crowd\'s mind.</blockquote>',
+    '',
+    `<blockquote>${top3Lines}</blockquote>`,
+  ];
+
+  if (remaining.length > 0) {
+    const restLines = remaining
+      .map((row, index) => {
+        const rank = index + 4;
+        const name = row.full_name || (row.username ? `@${row.username}` : 'Anonymous');
+        const badge = getPlayerBadge(row.wins, row.games_played);
+        const wr = row.games_played > 0 ? Math.round((row.wins / row.games_played) * 100) : 0;
+        const winWord = row.wins === 1 ? 'Win' : 'Wins';
+        const gameWord = row.games_played === 1 ? 'game' : 'games';
+        return `${rank}) ${userLink(row.user_id, name)} <i>(${badge.icon} ${badge.title})</i> — <b>+${row.wins} ${winWord}</b> (${row.games_played} ${gameWord} • ${wr}% WR)`;
+      })
+      .join('\n');
+
+    cardParts.push('', `<blockquote>${restLines}</blockquote>`);
+  }
+
+  cardParts.push('', '<i>Switch views with the buttons below.</i>', '', DEV_FOOTER);
+
+  return { text: cardParts.join('\n'), keyboard };
 }
 
 /**
@@ -238,7 +461,11 @@ keynesComposer.command('johnmay', async (ctx) => {
         session.chatId,
         session.messageId,
         '✦ <b>KEYNES</b>\n<blockquote>⏰ Game expired after 10 minutes without reveal.</blockquote>',
-        { parse_mode: 'HTML' }
+        {
+          parse_mode: 'HTML',
+          link_preview_options: { is_disabled: true },
+          disable_web_page_preview: true,
+        }
       );
     } catch (err) {
       // Suppress if message inaccessible or deleted
@@ -264,7 +491,11 @@ keynesComposer.command('start', async (ctx, next) => {
     ) {
       await ctx.reply(
         '✦ <b>KEYNES</b>\n<blockquote>⚠️ This game session has ended, expired, or does not exist.</blockquote>',
-        { parse_mode: 'HTML' }
+        {
+          parse_mode: 'HTML',
+          link_preview_options: { is_disabled: true },
+          disable_web_page_preview: true,
+        }
       );
       return;
     }
@@ -272,7 +503,11 @@ keynesComposer.command('start', async (ctx, next) => {
     userStateMap.set(ctx.from.id, { awaitingPickFor: gameId });
     await ctx.reply(
       '✦ <b>KEYNES</b>\n<blockquote>Enter your secret pick as an integer from <b>0 to 100</b>:</blockquote>',
-      { parse_mode: 'HTML' }
+      {
+        parse_mode: 'HTML',
+        link_preview_options: { is_disabled: true },
+        disable_web_page_preview: true,
+      }
     );
     return;
   }
@@ -294,6 +529,8 @@ keynesComposer.on('message:text', async (ctx, next) => {
         userStateMap.delete(userId);
         await ctx.reply('✦ <b>KEYNES</b>\n<blockquote>❌ Pick submission cancelled.</blockquote>', {
           parse_mode: 'HTML',
+          link_preview_options: { is_disabled: true },
+          disable_web_page_preview: true,
         });
         return;
       }
@@ -301,7 +538,11 @@ keynesComposer.on('message:text', async (ctx, next) => {
       if (!/^\d+$/.test(text)) {
         await ctx.reply(
           '✦ <b>KEYNES</b>\n<blockquote>⚠️ Please enter a valid whole number between <b>0 and 100</b>:</blockquote>',
-          { parse_mode: 'HTML' }
+          {
+            parse_mode: 'HTML',
+            link_preview_options: { is_disabled: true },
+            disable_web_page_preview: true,
+          }
         );
         return;
       }
@@ -310,7 +551,11 @@ keynesComposer.on('message:text', async (ctx, next) => {
       if (pick < 0 || pick > 100) {
         await ctx.reply(
           '✦ <b>KEYNES</b>\n<blockquote>⚠️ Please enter a valid whole number between <b>0 and 100</b>:</blockquote>',
-          { parse_mode: 'HTML' }
+          {
+            parse_mode: 'HTML',
+            link_preview_options: { is_disabled: true },
+            disable_web_page_preview: true,
+          }
         );
         return;
       }
@@ -320,7 +565,11 @@ keynesComposer.on('message:text', async (ctx, next) => {
         userStateMap.delete(userId);
         await ctx.reply(
           '✦ <b>KEYNES</b>\n<blockquote>⚠️ This game session has already ended or expired.</blockquote>',
-          { parse_mode: 'HTML' }
+          {
+            parse_mode: 'HTML',
+            link_preview_options: { is_disabled: true },
+            disable_web_page_preview: true,
+          }
         );
         return;
       }
@@ -341,7 +590,11 @@ keynesComposer.on('message:text', async (ctx, next) => {
 
       await ctx.reply(
         `✦ <b>KEYNES</b>\n<blockquote>✅ Your pick of <b>${pick}</b> has been registered! Head back to the group.</blockquote>`,
-        { parse_mode: 'HTML' }
+        {
+          parse_mode: 'HTML',
+          link_preview_options: { is_disabled: true },
+          disable_web_page_preview: true,
+        }
       );
 
       const botUsername = await getBotUsername(ctx);
@@ -404,10 +657,11 @@ keynesComposer.callbackQuery(/^keynes_reveal_(.+)$/, async (ctx) => {
   const minDelta = playersWithDelta[0].delta;
   const winners = playersWithDelta.filter((p) => p.delta === minDelta);
   const winnerSet = new Set(winners.map((w) => w.userId));
+  const outlier = playersWithDelta[playersWithDelta.length - 1];
 
-  // Update SQLite leaderboard atomically
+  // Update SQLite leaderboard atomically (both World & Group)
   try {
-    await recordGameResults(picksArray, winnerSet);
+    await recordGameResults(session.chatId, picksArray, winnerSet);
   } catch (dbErr) {
     console.error('Error saving Keynes game stats to SQLite:', dbErr.message);
   }
@@ -434,6 +688,10 @@ keynesComposer.callbackQuery(/^keynes_reveal_(.+)$/, async (ctx) => {
   }
 
   const winnerNames = winners.map((w) => userLink(w.userId, w.name)).join(', ');
+  const matchAward = getMatchBadge(minDelta);
+
+  // Generate Kael AI commentary or roast
+  const commentary = await generateKaelCommentary({ average, target, winners, outlier, count });
 
   const resultsCard = [
     '✦ <b>KEYNES</b>',
@@ -446,7 +704,9 @@ keynesComposer.callbackQuery(/^keynes_reveal_(.+)$/, async (ctx) => {
     '',
     winnerSummary,
     `👑 <b>Winner${winners.length > 1 ? 's' : ''}:</b> ${winnerNames}`,
-    "<i>Congratulations on reading the crowd's mind.</i></blockquote>",
+    `🎖️ <b>Award:</b> <i>${matchAward}</i>`,
+    '',
+    `💬 <b>Kael:</b> <i>"${commentary}"</i></blockquote>`,
     '',
     DEV_FOOTER,
   ].join('\n');
@@ -506,7 +766,11 @@ keynesComposer.callbackQuery(/^keynes_cancel_(.+)$/, async (ctx) => {
       session.chatId,
       session.messageId,
       '✦ <b>KEYNES</b>\n<blockquote>🚫 Game cancelled by host.</blockquote>',
-      { parse_mode: 'HTML' }
+      {
+        parse_mode: 'HTML',
+        link_preview_options: { is_disabled: true },
+        disable_web_page_preview: true,
+      }
     );
   } catch (err) {
     if (!err.message?.includes('message is not modified')) {
@@ -516,74 +780,42 @@ keynesComposer.callbackQuery(/^keynes_cancel_(.+)$/, async (ctx) => {
 });
 
 /**
- * 6. Leaderboard Flow (/johnmayLeaderboard or /johnmayleaderboard)
+ * 6. Interactive Group vs World Leaderboard Toggle (callback: keynes_lb:<group|world>:<chatId>)
  */
-keynesComposer.command(['johnmayleaderboard', 'johnmayLeaderboard'], async (ctx) => {
-  let rows = [];
-  try {
-    const res = await db.execute(`
-      SELECT user_id, username, full_name, wins, games_played
-      FROM keynes_leaderboard
-      ORDER BY wins DESC, games_played ASC
-      LIMIT 10
-    `);
-    rows = res.rows;
-  } catch (err) {
-    console.error('Failed to fetch Keynes leaderboard:', err.message);
-  }
+keynesComposer.callbackQuery(/^keynes_lb:(group|world):(.+)$/, async (ctx) => {
+  const viewMode = ctx.match[1];
+  const targetChatId = ctx.match[2];
 
-  if (!rows || rows.length === 0) {
-    const emptyMsg = [
-      '✦ <b>KEYNES LEADERBOARD</b>',
-      '<blockquote>No games recorded yet. Start one with /johnmay!</blockquote>',
-      '',
-      DEV_FOOTER,
-    ].join('\n');
-    await ctx.reply(emptyMsg, {
+  await ctx.answerCallbackQuery();
+
+  const { text, keyboard } = await renderLeaderboard(targetChatId, viewMode);
+
+  try {
+    await ctx.editMessageText(text, {
+      reply_markup: keyboard,
       parse_mode: 'HTML',
       link_preview_options: { is_disabled: true },
       disable_web_page_preview: true,
     });
-    return;
+  } catch (err) {
+    if (!err.message?.includes('message is not modified')) {
+      console.error('Failed to update leaderboard view:', err.message);
+    }
   }
+});
 
-  // Split into Top 3 and Ranks 4-10
-  const top3 = rows.slice(0, 3);
-  const remaining = rows.slice(3);
+/**
+ * 7. Leaderboard Flow (/johnmayLeaderboard or /johnmayleaderboard)
+ */
+keynesComposer.command(['johnmayleaderboard', 'johnmayLeaderboard'], async (ctx) => {
+  const chatId = ctx.chat?.id ? String(ctx.chat.id) : null;
+  const isPrivate = ctx.chat?.type === 'private';
+  const defaultView = isPrivate ? 'world' : 'group';
 
-  const top3Lines = top3
-    .map((row) => {
-      const name = row.full_name || (row.username ? `@${row.username}` : 'Anonymous');
-      const winWord = row.wins === 1 ? 'Win' : 'Wins';
-      const gameWord = row.games_played === 1 ? 'game' : 'games';
-      return `★ ${userLink(row.user_id, name)} — <b>+${row.wins} ${winWord}</b> (${row.games_played} ${gameWord})`;
-    })
-    .join('\n');
+  const { text, keyboard } = await renderLeaderboard(chatId, defaultView);
 
-  const cardParts = [
-    '✦ <b>KEYNES LEADERBOARD</b>',
-    '<blockquote>Top 10 Keynes thinkers. Reading the crowd\'s mind.</blockquote>',
-    '',
-    `<blockquote>${top3Lines}</blockquote>`,
-  ];
-
-  if (remaining.length > 0) {
-    const restLines = remaining
-      .map((row, index) => {
-        const rank = index + 4;
-        const name = row.full_name || (row.username ? `@${row.username}` : 'Anonymous');
-        const winWord = row.wins === 1 ? 'Win' : 'Wins';
-        const gameWord = row.games_played === 1 ? 'game' : 'games';
-        return `${rank}) ${userLink(row.user_id, name)} — <b>+${row.wins} ${winWord}</b> (${row.games_played} ${gameWord})`;
-      })
-      .join('\n');
-
-    cardParts.push('', `<blockquote>${restLines}</blockquote>`);
-  }
-
-  cardParts.push('', DEV_FOOTER);
-
-  await ctx.reply(cardParts.join('\n'), {
+  await ctx.reply(text, {
+    reply_markup: keyboard,
     parse_mode: 'HTML',
     link_preview_options: { is_disabled: true },
     disable_web_page_preview: true,

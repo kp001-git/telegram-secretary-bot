@@ -27,6 +27,18 @@ await db.execute(`
   );
 `);
 
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS keynes_group_stats (
+    chat_id TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    username TEXT,
+    full_name TEXT,
+    wins INTEGER DEFAULT 0,
+    games_played INTEGER DEFAULT 0,
+    PRIMARY KEY (chat_id, user_id)
+  );
+`);
+
 export async function saveMessage(chatId, role, content) {
   try {
     await db.execute({
