@@ -1,9 +1,9 @@
 import http from 'http';
 import { Bot } from 'grammy';
 import { config } from './config.js';
-import { saveMessage, getChatHistory, clearChatHistory } from './db.js';
+import { saveMessage, getChatHistory, clearChatHistory, trackActiveChat } from './db.js';
 import { generateResponse, botMetrics } from './llm.js';
-import { keynesComposer } from './games/keynes.js';
+import { keynesComposer, dropHourlyGames } from './games/keynes.js';
 
 if (!config.telegramToken || !config.groqApiKey) {
   console.error('Error: Missing TELEGRAM_BOT_TOKEN or GROQ_API_KEY in environment.');
@@ -400,6 +400,11 @@ async function handleIncomingMessage(ctx, isBusiness = false) {
   const text = message.text.trim();
   const senderName = message.from?.first_name || 'User';
 
+  // Automatically track active group chats for automated hourly mini-game drops
+  if (isGroup && !isBusiness) {
+    trackActiveChat(chatId, message.chat.title || null, message.chat.type);
+  }
+
   // Suppress replies to the bot owner's own business messages or bot's own messages
   if (isBusiness) {
     if (message.from?.id === ctx.me?.id) return;
@@ -557,6 +562,14 @@ http
 // Dynamic startup routine
 async function startBot() {
   await registerCommands();
+
+  // Hourly Automated Game Drop Runner (runs every 60 minutes)
+  setInterval(() => {
+    dropHourlyGames(bot.api).catch((err) => {
+      console.error('Error in scheduled dropHourlyGames:', err.message);
+    });
+  }, 60 * 60 * 1000);
+
   bot.start({
     onStart: (botInfo) => {
       console.log(`Kael (@${botInfo.username}) is up and running on Telegram...`);

@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { Composer, InlineKeyboard } from 'grammy';
 import OpenAI from 'openai';
-import { db } from '../db.js';
+import { db, getActiveGroupChatIds } from '../db.js';
 import { config } from '../config.js';
 
 export const keynesComposer = new Composer();
@@ -37,6 +37,14 @@ export async function initKeynesDb(database = db) {
         wins INTEGER DEFAULT 0,
         games_played INTEGER DEFAULT 0,
         PRIMARY KEY (chat_id, user_id)
+      );
+    `);
+    await database.execute(`
+      CREATE TABLE IF NOT EXISTS keynes_active_chats (
+        chat_id TEXT PRIMARY KEY,
+        title TEXT,
+        type TEXT,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
       );
     `);
   }
@@ -218,10 +226,11 @@ Write a sharp, punchy 1-2 sentence witty commentary or roast about how the playe
 /**
  * Retrieve the bot username safely.
  */
-async function getBotUsername(ctx) {
-  if (ctx.me?.username) return ctx.me.username;
+async function getBotUsername(apiOrCtx) {
+  if (apiOrCtx?.me?.username) return apiOrCtx.me.username;
   try {
-    const me = await ctx.api.getMe();
+    const api = apiOrCtx.api || apiOrCtx;
+    const me = await api.getMe();
     return me.username;
   } catch {
     return 'bot';
@@ -240,9 +249,13 @@ function renderLobbyMessage(session) {
           .join('\n')
       : '• <i>No picks yet. Tap below to pick!</i>';
 
+  const hostDisplay = session.hostUserId
+    ? userLink(session.hostUserId, session.hostName)
+    : `<b>${escapeHtml(session.hostName || 'Kael (Automated Drop)')}</b>`;
+
   return [
     '✦ <b>KEYNES</b>',
-    '<blockquote><b>Host:</b> ' + userLink(session.hostUserId, session.hostName),
+    '<blockquote><b>Host:</b> ' + hostDisplay,
     '<b>Rule:</b> Guess ⅔ of the group average (0–100).',
     '<b>Status:</b> Open <i>(Picks are secret!)</i>',
     '',
@@ -275,6 +288,226 @@ function buildLeaderboardKeyboard(chatId, activeView = 'group') {
   return new InlineKeyboard()
     .text(isGroup ? '• 👥 Group •' : '👥 Group', `keynes_lb:group:${targetId}`)
     .text(!isGroup ? '• 🌍 World •' : '🌍 World', `keynes_lb:world:${targetId}`);
+}
+
+/**
+ * Core result calculation & final message publisher.
+ * Reusable for both manual reveal (button) and 10-minute auto-reveal.
+ */
+export async function finalizeGameSession(session, api) {
+  if (session.status !== 'open') return;
+
+  session.status = 'closed';
+  if (session.expireTimer) {
+    clearTimeout(session.expireTimer);
+    session.expireTimer = null;
+  }
+  if (session.debounceTimer) {
+    clearTimeout(session.debounceTimer);
+    session.debounceTimer = null;
+  }
+
+  // Remove from active games map
+  games.delete(session.gameId);
+
+  // If < 2 players participated
+  if (session.picks.size < 2) {
+    const expiredCard = [
+      '✦ <b>KEYNES</b>',
+      '<blockquote>⌛ <b>Time\'s up!</b>',
+      'Nobody (or not enough players) joined this round, so the game expired without scoring.</blockquote>',
+      '',
+      DEV_FOOTER,
+    ].join('\n');
+
+    try {
+      await api.editMessageText(session.chatId, session.messageId, expiredCard, {
+        parse_mode: 'HTML',
+        link_preview_options: { is_disabled: true },
+        disable_web_page_preview: true,
+      });
+    } catch (err) {
+      if (!err.message?.includes('message is not modified')) {
+        console.error('Failed to update expired Keynes message:', err.message);
+      }
+    }
+    return;
+  }
+
+  // >= 2 players: Calculate results
+  const picksArray = Array.from(session.picks.values());
+  const count = picksArray.length;
+  const sum = picksArray.reduce((acc, p) => acc + p.pick, 0);
+  const average = sum / count;
+  const target = Number(((2 / 3) * average).toFixed(2));
+
+  // Compute absolute delta for each player
+  const playersWithDelta = picksArray.map((p) => {
+    const delta = Number(Math.abs(p.pick - target).toFixed(2));
+    return { ...p, delta };
+  });
+
+  // Sort by delta ascending (closest to target first)
+  playersWithDelta.sort((a, b) => a.delta - b.delta);
+
+  const minDelta = playersWithDelta[0].delta;
+  const winners = playersWithDelta.filter((p) => p.delta === minDelta);
+  const winnerSet = new Set(winners.map((w) => w.userId));
+  const outlier = playersWithDelta[playersWithDelta.length - 1];
+
+  // Update SQLite / Turso leaderboard atomically (both World & Group)
+  try {
+    await recordGameResults(session.chatId, picksArray, winnerSet);
+  } catch (dbErr) {
+    console.error('Error saving Keynes game stats to SQLite:', dbErr.message);
+  }
+
+  // Assign ranking medals based on distinct delta ranks
+  const uniqueDeltas = [...new Set(playersWithDelta.map((p) => p.delta))];
+  const medalMap = new Map();
+  if (uniqueDeltas[0] !== undefined) medalMap.set(uniqueDeltas[0], ' 🥇');
+  if (uniqueDeltas[1] !== undefined) medalMap.set(uniqueDeltas[1], ' 🥈');
+  if (uniqueDeltas[2] !== undefined) medalMap.set(uniqueDeltas[2], ' 🥉');
+
+  const submissionLines = playersWithDelta
+    .map((p) => {
+      const medal = medalMap.get(p.delta) || '';
+      return `${userLink(p.userId, p.name)} — <b>${p.pick}</b>${medal}`;
+    })
+    .join('\n');
+
+  let winnerSummary = '';
+  if (winners.length === 1) {
+    winnerSummary = `${userLink(winners[0].userId, winners[0].name)} picked <b>${winners[0].pick}</b>\nClosest by <b>${minDelta.toFixed(2)}</b>`;
+  } else {
+    winnerSummary = `${winners.map((w) => `${userLink(w.userId, w.name)} picked <b>${w.pick}</b>`).join(', ')}\nClosest by <b>${minDelta.toFixed(2)}</b>`;
+  }
+
+  const winnerNames = winners.map((w) => userLink(w.userId, w.name)).join(', ');
+  const matchAward = getMatchBadge(minDelta);
+
+  // Generate Kael AI commentary or roast
+  const commentary = await generateKaelCommentary({ average, target, winners, outlier, count });
+
+  const resultsCard = [
+    '✦ <b>KEYNES</b>',
+    '<blockquote><b>Picks</b>',
+    submissionLines,
+    '',
+    `<b>${count} players</b>`,
+    `Average <b>${average.toFixed(2)}</b>`,
+    `⅔ target <b>${target.toFixed(2)}</b>`,
+    '',
+    winnerSummary,
+    `👑 <b>Winner${winners.length > 1 ? 's' : ''}:</b> ${winnerNames}`,
+    `🎖️ <b>Award:</b> <i>${matchAward}</i>`,
+    '',
+    `💬 <b>Kael:</b> <i>"${commentary}"</i></blockquote>`,
+    '',
+    DEV_FOOTER,
+  ].join('\n');
+
+  try {
+    await api.editMessageText(session.chatId, session.messageId, resultsCard, {
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      disable_web_page_preview: true,
+    });
+  } catch (err) {
+    if (!err.message?.includes('message is not modified')) {
+      console.error('Failed to edit Keynes results message:', err.message);
+      try {
+        await api.sendMessage(session.chatId, resultsCard, {
+          parse_mode: 'HTML',
+          link_preview_options: { is_disabled: true },
+          disable_web_page_preview: true,
+        });
+      } catch {}
+    }
+  }
+}
+
+/**
+ * Programmatically or manually start a Keynesian Beauty Contest game session.
+ */
+export async function createGameSession(api, { chatId, hostUserId = null, hostName = 'Kael (Automated Drop)' }) {
+  // Prevent duplicate games in the same chat
+  for (const s of games.values()) {
+    if (String(s.chatId) === String(chatId) && s.status === 'open') {
+      return null;
+    }
+  }
+
+  const gameId = crypto.randomUUID().slice(0, 8);
+  const botUsername = await getBotUsername(api);
+
+  const session = {
+    gameId,
+    chatId,
+    messageId: null,
+    hostUserId,
+    hostName,
+    createdAt: Date.now(),
+    status: 'open',
+    picks: new Map(),
+    expireTimer: null,
+    debounceTimer: null,
+  };
+
+  const lobbyText = renderLobbyMessage(session);
+  const keyboard = buildLobbyKeyboard(gameId, botUsername);
+
+  let sentMessage;
+  try {
+    sentMessage = await api.sendMessage(chatId, lobbyText, {
+      reply_markup: keyboard,
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      disable_web_page_preview: true,
+    });
+  } catch (err) {
+    console.error(`Failed to send Keynes lobby to chat ${chatId}:`, err.message);
+    return null;
+  }
+
+  session.messageId = sentMessage.message_id;
+
+  // 10-minute Auto-Reveal / Auto-Finalize Timer
+  session.expireTimer = setTimeout(async () => {
+    try {
+      await finalizeGameSession(session, api);
+    } catch (err) {
+      console.error(`Error in 10-minute auto-reveal for game ${gameId}:`, err.message);
+    }
+  }, 10 * 60 * 1000);
+
+  games.set(gameId, session);
+  return session;
+}
+
+/**
+ * Automated Hourly Game Drops Runner.
+ * Scans active group chats and drops a new Keynes game if none is open.
+ */
+export async function dropHourlyGames(api) {
+  try {
+    const chatIds = await getActiveGroupChatIds();
+    if (!chatIds || chatIds.length === 0) return;
+
+    for (const chatId of chatIds) {
+      try {
+        await createGameSession(api, {
+          chatId,
+          hostUserId: null,
+          hostName: 'Kael (Hourly Drop)',
+        });
+      } catch (chatErr) {
+        console.error(`Failed automated drop in chat ${chatId}:`, chatErr.message);
+      }
+    }
+  } catch (err) {
+    console.error('Error running hourly Keynes drops:', err.message);
+  }
 }
 
 /**
@@ -405,74 +638,26 @@ function scheduleLobbyUpdate(session, api, botUsername) {
  * 1. /johnmay: Start a new Keynesian Beauty Contest
  */
 keynesComposer.command('johnmay', async (ctx) => {
-  const gameId = crypto.randomUUID().slice(0, 8);
-  const botUsername = await getBotUsername(ctx);
+  const chatId = ctx.chat.id;
+
+  // Check if an open game already exists in this chat
+  for (const s of games.values()) {
+    if (String(s.chatId) === String(chatId) && s.status === 'open') {
+      await ctx.reply('⚠️ There is already an active Keynes game in this chat! Complete or cancel it first.', {
+        reply_parameters: { message_id: ctx.message.message_id },
+      });
+      return;
+    }
+  }
+
   const hostUserId = ctx.from?.id;
   const hostName = ctx.from?.first_name || 'Host';
 
-  const lobbyText = [
-    '✦ <b>KEYNES</b>',
-    '<blockquote><b>Host:</b> ' + userLink(hostUserId, hostName),
-    '<b>Rule:</b> Guess ⅔ of the group average (0–100).',
-    '<b>Status:</b> Open <i>(Picks are secret!)</i>',
-    '',
-    '<b>Participants (0):</b>',
-    '• <i>No picks yet. Tap below to pick!</i>',
-    '',
-    '⏳ Auto-closes in 10 minutes.</blockquote>',
-    '',
-    DEV_FOOTER,
-  ].join('\n');
-
-  const keyboard = buildLobbyKeyboard(gameId, botUsername);
-
-  let sentMessage;
-  try {
-    sentMessage = await ctx.reply(lobbyText, {
-      reply_markup: keyboard,
-      parse_mode: 'HTML',
-      link_preview_options: { is_disabled: true },
-      disable_web_page_preview: true,
-    });
-  } catch (err) {
-    console.error('Failed to send Keynes lobby:', err.message);
-    return;
-  }
-
-  const session = {
-    gameId,
-    chatId: sentMessage.chat.id,
-    messageId: sentMessage.message_id,
+  await createGameSession(ctx.api, {
+    chatId,
     hostUserId,
     hostName,
-    createdAt: Date.now(),
-    status: 'open',
-    picks: new Map(),
-    expireTimer: null,
-    debounceTimer: null,
-  };
-
-  // 10-minute auto-expire timer
-  session.expireTimer = setTimeout(async () => {
-    if (session.status !== 'open') return;
-    session.status = 'expired';
-    try {
-      await ctx.api.editMessageText(
-        session.chatId,
-        session.messageId,
-        '✦ <b>KEYNES</b>\n<blockquote>⏰ Game expired after 10 minutes without reveal.</blockquote>',
-        {
-          parse_mode: 'HTML',
-          link_preview_options: { is_disabled: true },
-          disable_web_page_preview: true,
-        }
-      );
-    } catch (err) {
-      // Suppress if message inaccessible or deleted
-    }
-  }, 10 * 60 * 1000);
-
-  games.set(gameId, session);
+  });
 });
 
 /**
@@ -607,7 +792,7 @@ keynesComposer.on('message:text', async (ctx, next) => {
 });
 
 /**
- * 4. Reveal & Results Flow (callback: keynes_reveal_<gameId>)
+ * 4. Manual Reveal Flow (callback: keynes_reveal_<gameId>)
  */
 keynesComposer.callbackQuery(/^keynes_reveal_(.+)$/, async (ctx) => {
   const gameId = ctx.match[1];
@@ -621,7 +806,8 @@ keynesComposer.callbackQuery(/^keynes_reveal_(.+)$/, async (ctx) => {
     return ctx.answerCallbackQuery({ text: '⚠️ This game is no longer open.', show_alert: true });
   }
 
-  if (ctx.from.id !== session.hostUserId) {
+  // If manual host exists, enforce host check. If automated drop, allow group admins.
+  if (session.hostUserId && ctx.from.id !== session.hostUserId) {
     return ctx.answerCallbackQuery({
       text: '⚠️ Only the host can reveal results!',
       show_alert: true,
@@ -635,102 +821,8 @@ keynesComposer.callbackQuery(/^keynes_reveal_(.+)$/, async (ctx) => {
     });
   }
 
-  session.status = 'closed';
-  if (session.expireTimer) clearTimeout(session.expireTimer);
-  if (session.debounceTimer) clearTimeout(session.debounceTimer);
-
-  const picksArray = Array.from(session.picks.values());
-  const count = picksArray.length;
-  const sum = picksArray.reduce((acc, p) => acc + p.pick, 0);
-  const average = sum / count;
-  const target = Number(((2 / 3) * average).toFixed(2));
-
-  // Compute absolute delta for each player
-  const playersWithDelta = picksArray.map((p) => {
-    const delta = Number(Math.abs(p.pick - target).toFixed(2));
-    return { ...p, delta };
-  });
-
-  // Sort by delta ascending (closest to target first)
-  playersWithDelta.sort((a, b) => a.delta - b.delta);
-
-  const minDelta = playersWithDelta[0].delta;
-  const winners = playersWithDelta.filter((p) => p.delta === minDelta);
-  const winnerSet = new Set(winners.map((w) => w.userId));
-  const outlier = playersWithDelta[playersWithDelta.length - 1];
-
-  // Update SQLite leaderboard atomically (both World & Group)
-  try {
-    await recordGameResults(session.chatId, picksArray, winnerSet);
-  } catch (dbErr) {
-    console.error('Error saving Keynes game stats to SQLite:', dbErr.message);
-  }
-
-  // Assign ranking medals based on distinct delta ranks
-  const uniqueDeltas = [...new Set(playersWithDelta.map((p) => p.delta))];
-  const medalMap = new Map();
-  if (uniqueDeltas[0] !== undefined) medalMap.set(uniqueDeltas[0], ' 🥇');
-  if (uniqueDeltas[1] !== undefined) medalMap.set(uniqueDeltas[1], ' 🥈');
-  if (uniqueDeltas[2] !== undefined) medalMap.set(uniqueDeltas[2], ' 🥉');
-
-  const submissionLines = playersWithDelta
-    .map((p) => {
-      const medal = medalMap.get(p.delta) || '';
-      return `${userLink(p.userId, p.name)} — <b>${p.pick}</b>${medal}`;
-    })
-    .join('\n');
-
-  let winnerSummary = '';
-  if (winners.length === 1) {
-    winnerSummary = `${userLink(winners[0].userId, winners[0].name)} picked <b>${winners[0].pick}</b>\nClosest by <b>${minDelta.toFixed(2)}</b>`;
-  } else {
-    winnerSummary = `${winners.map((w) => `${userLink(w.userId, w.name)} picked <b>${w.pick}</b>`).join(', ')}\nClosest by <b>${minDelta.toFixed(2)}</b>`;
-  }
-
-  const winnerNames = winners.map((w) => userLink(w.userId, w.name)).join(', ');
-  const matchAward = getMatchBadge(minDelta);
-
-  // Generate Kael AI commentary or roast
-  const commentary = await generateKaelCommentary({ average, target, winners, outlier, count });
-
-  const resultsCard = [
-    '✦ <b>KEYNES</b>',
-    '<blockquote><b>Picks</b>',
-    submissionLines,
-    '',
-    `<b>${count} players</b>`,
-    `Average <b>${average.toFixed(2)}</b>`,
-    `⅔ target <b>${target.toFixed(2)}</b>`,
-    '',
-    winnerSummary,
-    `👑 <b>Winner${winners.length > 1 ? 's' : ''}:</b> ${winnerNames}`,
-    `🎖️ <b>Award:</b> <i>${matchAward}</i>`,
-    '',
-    `💬 <b>Kael:</b> <i>"${commentary}"</i></blockquote>`,
-    '',
-    DEV_FOOTER,
-  ].join('\n');
-
   await ctx.answerCallbackQuery({ text: 'Results revealed!' });
-
-  try {
-    await ctx.api.editMessageText(session.chatId, session.messageId, resultsCard, {
-      parse_mode: 'HTML',
-      link_preview_options: { is_disabled: true },
-      disable_web_page_preview: true,
-    });
-  } catch (err) {
-    if (!err.message?.includes('message is not modified')) {
-      console.error('Failed to edit Keynes results message:', err.message);
-      try {
-        await ctx.reply(resultsCard, {
-          parse_mode: 'HTML',
-          link_preview_options: { is_disabled: true },
-          disable_web_page_preview: true,
-        });
-      } catch {}
-    }
-  }
+  await finalizeGameSession(session, ctx.api);
 });
 
 /**
@@ -748,7 +840,7 @@ keynesComposer.callbackQuery(/^keynes_cancel_(.+)$/, async (ctx) => {
     return ctx.answerCallbackQuery({ text: '⚠️ This game is no longer open.', show_alert: true });
   }
 
-  if (ctx.from.id !== session.hostUserId) {
+  if (session.hostUserId && ctx.from.id !== session.hostUserId) {
     return ctx.answerCallbackQuery({
       text: '⚠️ Only the host can cancel the game!',
       show_alert: true,
@@ -756,8 +848,16 @@ keynesComposer.callbackQuery(/^keynes_cancel_(.+)$/, async (ctx) => {
   }
 
   session.status = 'cancelled';
-  if (session.expireTimer) clearTimeout(session.expireTimer);
-  if (session.debounceTimer) clearTimeout(session.debounceTimer);
+  if (session.expireTimer) {
+    clearTimeout(session.expireTimer);
+    session.expireTimer = null;
+  }
+  if (session.debounceTimer) {
+    clearTimeout(session.debounceTimer);
+    session.debounceTimer = null;
+  }
+
+  games.delete(gameId);
 
   await ctx.answerCallbackQuery({ text: 'Game cancelled.' });
 

@@ -39,6 +39,15 @@ await db.execute(`
   );
 `);
 
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS keynes_active_chats (
+    chat_id TEXT PRIMARY KEY,
+    title TEXT,
+    type TEXT,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+`);
+
 export async function saveMessage(chatId, role, content) {
   try {
     await db.execute({
@@ -73,3 +82,35 @@ export async function clearChatHistory(chatId) {
     console.error('Failed to clear chat history:', err.message);
   }
 }
+
+export async function trackActiveChat(chatId, title = null, type = 'group') {
+  try {
+    await db.execute({
+      sql: `
+        INSERT INTO keynes_active_chats (chat_id, title, type, updated_at)
+        VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(chat_id) DO UPDATE SET
+          title = COALESCE(excluded.title, keynes_active_chats.title),
+          type = excluded.type,
+          updated_at = CURRENT_TIMESTAMP
+      `,
+      args: [String(chatId), title || null, String(type)],
+    });
+  } catch (err) {
+    console.error('Failed to track active chat:', err.message);
+  }
+}
+
+export async function getActiveGroupChatIds() {
+  try {
+    const result = await db.execute(`
+      SELECT chat_id FROM keynes_active_chats
+      WHERE type IN ('group', 'supergroup')
+    `);
+    return result.rows.map((r) => String(r.chat_id));
+  } catch (err) {
+    console.error('Failed to get active group chats:', err.message);
+    return [];
+  }
+}
+
