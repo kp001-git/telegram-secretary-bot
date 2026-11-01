@@ -9,9 +9,9 @@ export const keynesComposer = new Composer();
 // Optional Groq LLM instance for witty Kael game roasts
 const groq = config.groqApiKey
   ? new OpenAI({
-      apiKey: config.groqApiKey,
-      baseURL: 'https://api.groq.com/openai/v1',
-    })
+    apiKey: config.groqApiKey,
+    baseURL: 'https://api.groq.com/openai/v1',
+  })
   : null;
 
 /**
@@ -63,7 +63,7 @@ export async function recordGameResults(chatId, participants, winnerSet) {
 
   for (const p of participants) {
     const isWinner = winnerSet.has(p.userId) ? 1 : 0;
-    const username = p.username || null;
+    const username = p.username ? String(p.username).trim() : null;
     const fullName = p.fullName || p.name || 'Anonymous';
 
     // 1. Global / World Leaderboard
@@ -72,7 +72,7 @@ export async function recordGameResults(chatId, participants, winnerSet) {
         INSERT INTO keynes_leaderboard (user_id, username, full_name, wins, games_played)
         VALUES (?, ?, ?, ?, 1)
         ON CONFLICT(user_id) DO UPDATE SET
-          username = excluded.username,
+          username = COALESCE(excluded.username, keynes_leaderboard.username),
           full_name = excluded.full_name,
           wins = keynes_leaderboard.wins + excluded.wins,
           games_played = keynes_leaderboard.games_played + 1
@@ -87,7 +87,7 @@ export async function recordGameResults(chatId, participants, winnerSet) {
           INSERT INTO keynes_group_stats (chat_id, user_id, username, full_name, wins, games_played)
           VALUES (?, ?, ?, ?, ?, 1)
           ON CONFLICT(chat_id, user_id) DO UPDATE SET
-            username = excluded.username,
+            username = COALESCE(excluded.username, keynes_group_stats.username),
             full_name = excluded.full_name,
             wins = keynes_group_stats.wins + excluded.wins,
             games_played = keynes_group_stats.games_played + 1
@@ -111,6 +111,20 @@ export const games = new Map();
 export const userStateMap = new Map();
 
 const DEV_FOOTER = 'dev: <a href="https://t.me/souldumpp">Soul</a>';
+
+/**
+ * Check whether a user is an administrator or creator in a specific chat.
+ */
+async function isGroupAdmin(api, chatId, userId) {
+  if (!chatId || !userId) return false;
+  try {
+    const member = await api.getChatMember(chatId, userId);
+    return member.status === 'creator' || member.status === 'administrator';
+  } catch (err) {
+    console.error(`Admin check failed in chat ${chatId} for user ${userId}:`, err.message);
+    return false;
+  }
+}
 
 /**
  * Safely escape HTML characters for Telegram parse_mode: 'HTML'.
@@ -245,8 +259,8 @@ function renderLobbyMessage(session) {
   const participantLines =
     count > 0
       ? Array.from(session.picks.values())
-          .map((p) => `• ${userLink(p.userId, p.name)} <i>(Picked)</i>`)
-          .join('\n')
+        .map((p) => `• ${userLink(p.userId, p.name)} <i>(Picked)</i>`)
+        .join('\n')
       : '• <i>No picks yet. Tap below to pick!</i>';
 
   const hostDisplay = session.hostUserId
@@ -422,7 +436,7 @@ export async function finalizeGameSession(session, api) {
           link_preview_options: { is_disabled: true },
           disable_web_page_preview: true,
         });
-      } catch {}
+      } catch { }
     }
   }
 }
@@ -430,7 +444,7 @@ export async function finalizeGameSession(session, api) {
 /**
  * Programmatically or manually start a Keynesian Beauty Contest game session.
  */
-export async function createGameSession(api, { chatId, hostUserId = null, hostName = 'Kael (Automated Drop)' }) {
+export async function createGameSession(api, { chatId, hostUserId = null, hostName = 'Kael (Automated Drop)', isAutomated = false }) {
   // Prevent duplicate games in the same chat
   for (const s of games.values()) {
     if (String(s.chatId) === String(chatId) && s.status === 'open') {
@@ -445,8 +459,9 @@ export async function createGameSession(api, { chatId, hostUserId = null, hostNa
     gameId,
     chatId,
     messageId: null,
-    hostUserId,
+    hostUserId: isAutomated ? 'SYSTEM' : hostUserId,
     hostName,
+    isAutomated: Boolean(isAutomated || hostUserId === 'SYSTEM' || !hostUserId),
     createdAt: Date.now(),
     status: 'open',
     picks: new Map(),
@@ -498,8 +513,9 @@ export async function dropHourlyGames(api) {
       try {
         await createGameSession(api, {
           chatId,
-          hostUserId: null,
+          hostUserId: 'SYSTEM',
           hostName: 'Kael (Hourly Drop)',
+          isAutomated: true,
         });
       } catch (chatErr) {
         console.error(`Failed automated drop in chat ${chatId}:`, chatErr.message);
@@ -651,12 +667,13 @@ keynesComposer.command('johnmay', async (ctx) => {
   }
 
   const hostUserId = ctx.from?.id;
-  const hostName = ctx.from?.first_name || 'Host';
+  const hostName = ctx.from?.first_name || ctx.from?.username || 'Host';
 
   await createGameSession(ctx.api, {
     chatId,
     hostUserId,
     hostName,
+    isAutomated: false,
   });
 });
 
@@ -664,8 +681,17 @@ keynesComposer.command('johnmay', async (ctx) => {
  * 2. Deep-Link Secret Submission Flow via /start keynes_<gameId>
  */
 keynesComposer.command('start', async (ctx, next) => {
-  const match = ctx.match;
-  if (typeof match === 'string' && match.startsWith('keynes_')) {
+  let match = typeof ctx.match === 'string' ? ctx.match.trim() : '';
+
+  // Fallback: extract payload from message text if ctx.match is empty
+  if (!match && ctx.message?.text) {
+    const parts = ctx.message.text.trim().split(/\s+/);
+    if (parts.length > 1 && parts[1].startsWith('keynes_')) {
+      match = parts[1];
+    }
+  }
+
+  if (match.startsWith('keynes_')) {
     const gameId = match.slice('keynes_'.length).trim();
     const session = games.get(gameId);
 
@@ -685,9 +711,9 @@ keynesComposer.command('start', async (ctx, next) => {
       return;
     }
 
-    userStateMap.set(ctx.from.id, { awaitingPickFor: gameId });
+    userStateMap.set(ctx.from.id, { gameId, chatId: session.chatId });
     await ctx.reply(
-      '✦ <b>KEYNES</b>\n<blockquote>Enter your secret pick as an integer from <b>0 to 100</b>:</blockquote>',
+      '✦ <b>KEYNES</b>\n<blockquote>🔢 Enter your secret pick (an integer from <b>0 to 100</b>) for the Keynesian contest:</blockquote>',
       {
         parse_mode: 'HTML',
         link_preview_options: { is_disabled: true },
@@ -720,32 +746,19 @@ keynesComposer.on('message:text', async (ctx, next) => {
         return;
       }
 
+      // Check for valid whole number
       if (!/^\d+$/.test(text)) {
-        await ctx.reply(
-          '✦ <b>KEYNES</b>\n<blockquote>⚠️ Please enter a valid whole number between <b>0 and 100</b>:</blockquote>',
-          {
-            parse_mode: 'HTML',
-            link_preview_options: { is_disabled: true },
-            disable_web_page_preview: true,
-          }
-        );
+        await ctx.reply('⚠️ Please send a valid whole number between 0 and 100.');
         return;
       }
 
-      const pick = parseInt(text, 10);
-      if (pick < 0 || pick > 100) {
-        await ctx.reply(
-          '✦ <b>KEYNES</b>\n<blockquote>⚠️ Please enter a valid whole number between <b>0 and 100</b>:</blockquote>',
-          {
-            parse_mode: 'HTML',
-            link_preview_options: { is_disabled: true },
-            disable_web_page_preview: true,
-          }
-        );
+      const num = parseInt(text, 10);
+      if (isNaN(num) || num < 0 || num > 100) {
+        await ctx.reply('⚠️ Please send a valid whole number between 0 and 100.');
         return;
       }
 
-      const session = games.get(state.awaitingPickFor);
+      const session = games.get(state.gameId || state.awaitingPickFor);
       if (!session || session.status !== 'open') {
         userStateMap.delete(userId);
         await ctx.reply(
@@ -759,27 +772,22 @@ keynesComposer.on('message:text', async (ctx, next) => {
         return;
       }
 
-      const senderName = ctx.from.first_name || 'Anonymous';
-      const fullName =
-        [ctx.from.first_name, ctx.from.last_name].filter(Boolean).join(' ') || senderName;
+      const displayName = ctx.from.first_name || ctx.from.username || 'Player';
+      const username = ctx.from.username || '';
+      const fullName = [ctx.from.first_name, ctx.from.last_name].filter(Boolean).join(' ') || displayName;
 
-      session.picks.set(userId, {
-        userId,
-        name: senderName,
+      session.picks.set(ctx.from.id, {
+        userId: ctx.from.id,
+        name: displayName,
         fullName,
-        username: ctx.from.username || null,
-        pick,
+        username,
+        pick: num,
       });
 
       userStateMap.delete(userId);
 
       await ctx.reply(
-        `✦ <b>KEYNES</b>\n<blockquote>✅ Your pick of <b>${pick}</b> has been registered! Head back to the group.</blockquote>`,
-        {
-          parse_mode: 'HTML',
-          link_preview_options: { is_disabled: true },
-          disable_web_page_preview: true,
-        }
+        '✅ Your pick of ' + num + ' has been recorded! Head back to the group.'
       );
 
       const botUsername = await getBotUsername(ctx);
@@ -806,12 +814,24 @@ keynesComposer.callbackQuery(/^keynes_reveal_(.+)$/, async (ctx) => {
     return ctx.answerCallbackQuery({ text: '⚠️ This game is no longer open.', show_alert: true });
   }
 
-  // If manual host exists, enforce host check. If automated drop, allow group admins.
-  if (session.hostUserId && ctx.from.id !== session.hostUserId) {
-    return ctx.answerCallbackQuery({
-      text: '⚠️ Only the host can reveal results!',
-      show_alert: true,
-    });
+  const isAutomated = session.isAutomated || session.hostUserId === 'SYSTEM' || !session.hostUserId;
+  const isHost = session.hostUserId && ctx.from.id === session.hostUserId;
+  const isAdmin = await isGroupAdmin(ctx.api, session.chatId, ctx.from.id);
+
+  if (isAutomated) {
+    if (!isAdmin) {
+      return ctx.answerCallbackQuery({
+        text: '⚠️ For automated rounds, only group admins can reveal or cancel early! Or wait for the 10m timer.',
+        show_alert: true,
+      });
+    }
+  } else {
+    if (!isHost && !isAdmin) {
+      return ctx.answerCallbackQuery({
+        text: '⚠️ Only the host or chat admins can reveal results!',
+        show_alert: true,
+      });
+    }
   }
 
   if (session.picks.size < 2) {
@@ -840,11 +860,24 @@ keynesComposer.callbackQuery(/^keynes_cancel_(.+)$/, async (ctx) => {
     return ctx.answerCallbackQuery({ text: '⚠️ This game is no longer open.', show_alert: true });
   }
 
-  if (session.hostUserId && ctx.from.id !== session.hostUserId) {
-    return ctx.answerCallbackQuery({
-      text: '⚠️ Only the host can cancel the game!',
-      show_alert: true,
-    });
+  const isAutomated = session.isAutomated || session.hostUserId === 'SYSTEM' || !session.hostUserId;
+  const isHost = session.hostUserId && ctx.from.id === session.hostUserId;
+  const isAdmin = await isGroupAdmin(ctx.api, session.chatId, ctx.from.id);
+
+  if (isAutomated) {
+    if (!isAdmin) {
+      return ctx.answerCallbackQuery({
+        text: '⚠️ For automated rounds, only group admins can reveal or cancel early! Or wait for the 10m timer.',
+        show_alert: true,
+      });
+    }
+  } else {
+    if (!isHost && !isAdmin) {
+      return ctx.answerCallbackQuery({
+        text: '⚠️ Only the host or chat admins can cancel the game!',
+        show_alert: true,
+      });
+    }
   }
 
   session.status = 'cancelled';
@@ -865,7 +898,7 @@ keynesComposer.callbackQuery(/^keynes_cancel_(.+)$/, async (ctx) => {
     await ctx.api.editMessageText(
       session.chatId,
       session.messageId,
-      '✦ <b>KEYNES</b>\n<blockquote>🚫 Game cancelled by host.</blockquote>',
+      '✦ <b>KEYNES</b>\n<blockquote>🚫 Game cancelled.</blockquote>',
       {
         parse_mode: 'HTML',
         link_preview_options: { is_disabled: true },
