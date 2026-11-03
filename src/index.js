@@ -1,7 +1,7 @@
 import http from 'http';
 import { Bot } from 'grammy';
 import { config } from './config.js';
-import { saveMessage, getChatHistory, clearChatHistory, trackActiveChat } from './db.js';
+import { saveMessage, getChatHistory, clearChatHistory, trackActiveChat, getUserEconomy, getEconomyLeaderboard } from './db.js';
 import { generateResponse, botMetrics } from './llm.js';
 import { keynesComposer, dropHourlyGames, restoreActiveGamesOnStartup } from './games/keynes.js';
 import { quizComposer } from './games/quiz.js';
@@ -231,6 +231,10 @@ async function executeHelp(ctx) {
     '• /quiz — Competitive 3-round trivia quiz arena',
     '• /quizleaderboard — Quiz arena rankings',
     '',
+    '*Bits Economy (⌬):*',
+    '• /bits or /balance — View your Bits wallet & rank',
+    '• /rich or /topbits — Wealth ranking of top players',
+    '',
     '━━━━━━━━━━━━━━━━━━━━',
     '👨‍💻 *Developer:* @souldumpp',
     '💬 *Need a custom Telegram bot or have questions?* DM @souldumpp',
@@ -290,6 +294,82 @@ async function executeClear(ctx) {
   await sendReply(ctx, '🧹 Conversational context cleared for this chat.');
 }
 
+// ----------------- Economy Commands (Bits ⌬) -----------------
+
+async function executeBits(ctx) {
+  const userId = ctx.from?.id;
+  if (!userId) return;
+
+  const fullName = [ctx.from.first_name, ctx.from.last_name].filter(Boolean).join(' ') || ctx.from.first_name || 'Player';
+  const eco = await getUserEconomy(userId);
+
+  const walletCard = [
+    '<blockquote>',
+    '🪙 <b>KAEL WALLET</b>',
+    `Player: <b>${fullName}</b>`,
+    `Balance: <b>${eco.bits} ⌬ Bits</b>`,
+    `All-time Earned: ${eco.totalEarned} ⌬`,
+    eco.rank ? `Global Rank: #${eco.rank}` : '',
+    '</blockquote>',
+    '',
+    'dev: <a href="https://t.me/souldumpp">Soul</a>',
+  ].filter(Boolean).join('\n');
+
+  await sendReply(ctx, walletCard, {
+    parse_mode: 'HTML',
+    link_preview_options: { is_disabled: true },
+    disable_web_page_preview: true,
+  });
+}
+
+async function executeRich(ctx) {
+  const rows = await getEconomyLeaderboard(10);
+
+  if (!rows || rows.length === 0) {
+    const emptyCard = [
+      '<blockquote>',
+      '🏆 <b>KAEL WEALTH RANKING</b>',
+      '━━━━━━━━━━━━━━━━━━━━━',
+      'No players have earned Bits yet. Play /johnmay or /quiz to earn!',
+      '━━━━━━━━━━━━━━━━━━━━━',
+      '</blockquote>',
+      '',
+      'dev: <a href="https://t.me/souldumpp">Soul</a>',
+    ].join('\n');
+
+    await sendReply(ctx, emptyCard, {
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      disable_web_page_preview: true,
+    });
+    return;
+  }
+
+  const medals = ['🥇', '🥈', '🥉'];
+  const lines = rows.map((r, idx) => {
+    const medal = medals[idx] || `${idx + 1}.`;
+    const name = r.full_name || (r.username ? `@${r.username}` : 'Player');
+    return `${medal} ${name} — <b>${r.bits} ⌬</b>`;
+  });
+
+  const card = [
+    '<blockquote>',
+    '🏆 <b>KAEL WEALTH RANKING</b>',
+    '━━━━━━━━━━━━━━━━━━━━━',
+    ...lines,
+    '━━━━━━━━━━━━━━━━━━━━━',
+    '</blockquote>',
+    '',
+    'dev: <a href="https://t.me/souldumpp">Soul</a>',
+  ].join('\n');
+
+  await sendReply(ctx, card, {
+    parse_mode: 'HTML',
+    link_preview_options: { is_disabled: true },
+    disable_web_page_preview: true,
+  });
+}
+
 // Mount modular mini-games
 bot.use(keynesComposer);
 bot.use(quizComposer);
@@ -298,6 +378,8 @@ bot.use(quizComposer);
 bot.command('start', executeStart);
 bot.command('about', executeAbout);
 bot.command('help', executeHelp);
+bot.command(['bits', 'balance'], executeBits);
+bot.command(['rich', 'topbits'], executeRich);
 bot.command('status', createAdminCommandHandler(executeStatus));
 bot.command('mute', createAdminCommandHandler(executeMute));
 bot.command('unmute', createAdminCommandHandler(executeUnmute));
@@ -503,6 +585,8 @@ async function registerCommands() {
   const defaultCommands = [
     { command: 'start', description: 'Overview and welcome intro' },
     { command: 'help', description: 'Display command manual & support' },
+    { command: 'bits', description: 'View your Bits wallet balance & rank' },
+    { command: 'rich', description: 'Global wealth ranking leaderboard' },
     { command: 'johnmay', description: 'Start  Contest (0–100)' },
     { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
     { command: 'quiz', description: 'Start a multi-round trivia quiz' },
@@ -519,6 +603,8 @@ async function registerCommands() {
 
   const adminCommands = [
     { command: 'help', description: 'Display command manual & support' },
+    { command: 'bits', description: 'View your Bits wallet balance & rank' },
+    { command: 'rich', description: 'Global wealth ranking leaderboard' },
     { command: 'johnmay', description: 'Start  Contest (0–100)' },
     { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
     { command: 'quiz', description: 'Start a multi-round trivia quiz' },
@@ -533,6 +619,8 @@ async function registerCommands() {
 
   const groupCommands = [
     { command: 'help', description: 'Display command manual & support' },
+    { command: 'bits', description: 'View your Bits wallet balance & rank' },
+    { command: 'rich', description: 'Global wealth ranking leaderboard' },
     { command: 'johnmay', description: 'Start  Contest (0–100)' },
     { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
     { command: 'quiz', description: 'Start a multi-round trivia quiz' },

@@ -12,6 +12,7 @@ import {
   getKeynesPicks,
   getOpenKeynesGameForChat,
   getAllOpenKeynesGames,
+  addBits,
 } from '../db.js';
 import { config } from '../config.js';
 
@@ -477,10 +478,31 @@ export async function finalizeGameSession(session, api) {
   if (uniqueDeltas[1] !== undefined) medalMap.set(uniqueDeltas[1], ' 🥈');
   if (uniqueDeltas[2] !== undefined) medalMap.set(uniqueDeltas[2], ' 🥉');
 
+  // Award Bits (⌬): Winner +50 ⌬ (all tied), Runner-up +20 ⌬ (if >= 3 unique deltas exist)
+  const bitsRewardMap = new Map();
+  if (uniqueDeltas[0] !== undefined) {
+    for (const p of playersWithDelta.filter((pl) => pl.delta === uniqueDeltas[0])) {
+      bitsRewardMap.set(p.userId, 50);
+      addBits(p.userId, p.username, p.fullName || p.name, 50).catch((e) =>
+        console.error('Failed to credit winner bits in Keynes:', e.message)
+      );
+    }
+  }
+
+  if (uniqueDeltas.length >= 3 && uniqueDeltas[1] !== undefined) {
+    for (const p of playersWithDelta.filter((pl) => pl.delta === uniqueDeltas[1])) {
+      bitsRewardMap.set(p.userId, 20);
+      addBits(p.userId, p.username, p.fullName || p.name, 20).catch((e) =>
+        console.error('Failed to credit runner-up bits in Keynes:', e.message)
+      );
+    }
+  }
+
   const submissionLines = playersWithDelta
     .map((p) => {
       const medal = medalMap.get(p.delta) || '';
-      return `${userLink(p.userId, p.name)} — <b>${p.pick}</b>${medal}`;
+      const bitsReward = bitsRewardMap.has(p.userId) ? ` — <b>+${bitsRewardMap.get(p.userId)} ⌬</b>` : '';
+      return `${userLink(p.userId, p.name)}: <b>${p.pick}</b> (Δ ${p.delta.toFixed(2)})${medal}${bitsReward}`;
     })
     .join('\n');
 

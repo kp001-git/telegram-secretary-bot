@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { Composer, InlineKeyboard } from 'grammy';
-import { recordQuizResult, getQuizLeaderboard } from '../db.js';
+import { recordQuizResult, getQuizLeaderboard, addBits } from '../db.js';
 
 export const quizComposer = new Composer();
 
@@ -411,6 +411,32 @@ async function finalizeQuizMatch(game, api) {
     console.error('Failed to save Quiz match results to Turso:', err.message);
   }
 
+  // Award Bits (⌬):
+  // 1st Place (Highest Correct Answers): +50 ⌬ (all tied players get 50 Bits if score > 0)
+  // 2nd Place (Runner-up): +20 ⌬ (if at least 2 players participated and scored > 0)
+  const uniqueScores = [...new Set(players.map((p) => p.correctCount).filter((s) => s > 0))];
+  const bitsRewardMap = new Map();
+
+  if (uniqueScores.length > 0 && uniqueScores[0] > 0) {
+    const firstScore = uniqueScores[0];
+    for (const p of players.filter((pl) => pl.correctCount === firstScore)) {
+      bitsRewardMap.set(p.userId, 50);
+      addBits(p.userId, p.username, p.name, 50).catch((e) =>
+        console.error('Failed to credit 1st place bits in Quiz:', e.message)
+      );
+    }
+  }
+
+  if (players.length >= 2 && uniqueScores.length >= 2 && uniqueScores[1] > 0) {
+    const secondScore = uniqueScores[1];
+    for (const p of players.filter((pl) => pl.correctCount === secondScore)) {
+      bitsRewardMap.set(p.userId, 20);
+      addBits(p.userId, p.username, p.name, 20).catch((e) =>
+        console.error('Failed to credit 2nd place bits in Quiz:', e.message)
+      );
+    }
+  }
+
   // Format Results Card
   const categoryName = CATEGORY_NAMES[game.category] || 'General';
   const medals = ['🥇', '🥈', '🥉'];
@@ -423,7 +449,8 @@ async function finalizeQuizMatch(game, api) {
       .map((p, idx) => {
         const medal = medals[idx] || '•';
         const targetTag = p.correctCount === totalQuestions ? ' 🎯' : '';
-        return `${medal} <b>${userLink(p.userId, p.name)}</b> — ${p.correctCount}/${totalQuestions} Correct${targetTag}`;
+        const bitsTag = bitsRewardMap.has(p.userId) ? ` (+${bitsRewardMap.get(p.userId)} ⌬)` : '';
+        return `${medal} <b>${userLink(p.userId, p.name)}</b> — ${p.correctCount}/${totalQuestions} Correct${targetTag}${bitsTag}`;
       })
       .join('\n');
   }

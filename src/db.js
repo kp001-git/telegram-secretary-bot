@@ -96,6 +96,17 @@ await db.execute(`
   );
 `);
 
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS user_economy (
+    user_id INTEGER PRIMARY KEY,
+    username TEXT,
+    full_name TEXT,
+    bits INTEGER DEFAULT 0,
+    total_earned INTEGER DEFAULT 0,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+`);
+
 export async function saveMessage(chatId, role, content) {
   try {
     await db.execute({
@@ -410,6 +421,154 @@ export async function getQuizLeaderboard(limit = 10, chatId = null) {
     return [];
   }
 }
+
+// ----------------- Unified Economy (Bits ⌬) Architecture -----------------
+
+/**
+ * One-time retroactive migration to credit historical Keynes wins as Bits.
+ */
+export async function migrateKeynesWinsToBits() {
+  try {
+    const res = await db.execute('SELECT user_id, username, full_name, wins FROM keynes_leaderboard WHERE wins > 0');
+    if (!res.rows || res.rows.length === 0) return;
+
+    let creditedCount = 0;
+    const statements = [];
+
+    for (const r of res.rows) {
+      const wins = Number(r.wins || 0);
+      if (wins > 0) {
+        const historicalBits = wins * 50;
+        statements.push({
+          sql: `
+            INSERT INTO user_economy (user_id, username, full_name, bits, total_earned, updated_at)
+            VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(user_id) DO UPDATE SET
+              username = COALESCE(excluded.username, user_economy.username),
+              full_name = COALESCE(excluded.full_name, user_economy.full_name),
+              bits = MAX(user_economy.bits, excluded.bits),
+              total_earned = MAX(user_economy.total_earned, excluded.total_earned),
+              updated_at = CURRENT_TIMESTAMP
+          `,
+          args: [Number(r.user_id), r.username || null, r.full_name || 'Player', historicalBits, historicalBits],
+        });
+        creditedCount++;
+      }
+    }
+
+    if (statements.length > 0) {
+      await db.batch(statements, 'write');
+      console.log(`[Economy] Retroactively credited Bits to ${creditedCount} existing players.`);
+    }
+  } catch (err) {
+    console.error('[Economy] Error in migrateKeynesWinsToBits:', err.message);
+  }
+}
+
+// Run migration on startup
+migrateKeynesWinsToBits().catch((err) => console.error('[Economy] Migration error:', err.message));
+
+/**
+ * Increment Bits (⌬) and total_earned atomically.
+ */
+export async function addBits(userId, username, fullName, amount) {
+  const numericAmount = Number(amount) || 0;
+  if (numericAmount <= 0) return;
+
+  try {
+    await db.execute({
+      sql: `
+        INSERT INTO user_economy (user_id, username, full_name, bits, total_earned, updated_at)
+        VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(user_id) DO UPDATE SET
+          username = COALESCE(excluded.username, user_economy.username),
+          full_name = COALESCE(excluded.full_name, user_economy.full_name),
+          bits = user_economy.bits + excluded.bits,
+          total_earned = user_economy.total_earned + excluded.total_earned,
+          updated_at = CURRENT_TIMESTAMP
+      `,
+      args: [
+        Number(userId),
+        username ? String(username).trim() : null,
+        fullName || 'Player',
+        numericAmount,
+        numericAmount,
+      ],
+    });
+  } catch (err) {
+    console.error(`[Economy] Failed to add Bits for user ${userId}:`, err.message);
+  }
+}
+
+/**
+ * Fetch current user economy stats (bits, total_earned, rank).
+ */
+export async function getUserEconomy(userId) {
+  try {
+    const res = await db.execute({
+      sql: 'SELECT user_id, username, full_name, bits, total_earned FROM user_economy WHERE user_id = ?',
+      args: [Number(userId)],
+    });
+
+    if (res.rows.length === 0) {
+      return {
+        userId: Number(userId),
+        bits: 0,
+        totalEarned: 0,
+        rank: null,
+      };
+    }
+
+    const row = res.rows[0];
+    const userBits = Number(row.bits || 0);
+
+    // Compute rank
+    const rankRes = await db.execute({
+      sql: 'SELECT COUNT(*) as higherCount FROM user_economy WHERE bits > ?',
+      args: [userBits],
+    });
+    const rank = Number(rankRes.rows[0]?.higherCount || 0) + 1;
+
+    return {
+      userId: Number(row.user_id),
+      username: row.username,
+      fullName: row.full_name,
+      bits: userBits,
+      totalEarned: Number(row.total_earned || 0),
+      rank,
+    };
+  } catch (err) {
+    console.error(`[Economy] Error fetching economy for user ${userId}:`, err.message);
+    return {
+      userId: Number(userId),
+      bits: 0,
+      totalEarned: 0,
+      rank: null,
+    };
+  }
+}
+
+/**
+ * Get top economy players sorted by bits DESC.
+ */
+export async function getEconomyLeaderboard(limit = 10) {
+  try {
+    const res = await db.execute({
+      sql: `
+        SELECT user_id, username, full_name, bits, total_earned
+        FROM user_economy
+        ORDER BY bits DESC, total_earned DESC
+        LIMIT ?
+      `,
+      args: [limit],
+    });
+    return res.rows;
+  } catch (err) {
+    console.error('[Economy] Failed to get economy leaderboard:', err.message);
+    return [];
+  }
+}
+
 
 
 
