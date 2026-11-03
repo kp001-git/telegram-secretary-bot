@@ -1,0 +1,765 @@
+import crypto from 'crypto';
+import { Composer, InlineKeyboard } from 'grammy';
+import { recordQuizResult, getQuizLeaderboard } from '../db.js';
+
+export const quizComposer = new Composer();
+
+const DEV_FOOTER = 'dev: <a href="https://t.me/souldumpp">Soul</a>';
+
+/**
+ * Decode HTML entities returned by trivia APIs (e.g. OpenTDB).
+ */
+function decodeHtmlEntities(str) {
+  if (!str || typeof str !== 'string') return '';
+  return str
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;/g, "'")
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&eacute;/g, 'é')
+    .replace(/&aacute;/g, 'á')
+    .replace(/&oacute;/g, 'ó')
+    .replace(/&ntilde;/g, 'ñ')
+    .replace(/&uuml;/g, 'ü')
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(dec));
+}
+
+/**
+ * Safely escape characters for Telegram HTML parse mode.
+ */
+function escapeHtml(text) {
+  if (!text) return '';
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+/**
+ * Clickable user profile deep-link.
+ */
+function userLink(userId, name) {
+  const safeName = escapeHtml(name || 'Player');
+  if (!userId) return safeName;
+  return `<a href="tg://user?id=${userId}">${safeName}</a>`;
+}
+
+/**
+ * Check whether a user is an administrator or creator in a specific chat.
+ */
+async function isGroupAdmin(api, chatId, userId) {
+  if (!chatId || !userId) return false;
+  try {
+    const member = await api.getChatMember(chatId, userId);
+    return member.status === 'creator' || member.status === 'administrator';
+  } catch (err) {
+    return false;
+  }
+}
+
+/**
+ * Shuffle array using Fisher-Yates.
+ */
+function shuffle(array) {
+  const arr = [...array];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+// ----------------- Curated Medical & Healthcare Question Bank -----------------
+const MEDICAL_BANK = [
+  {
+    question: 'Which organ is the primary site of erythropoietin (EPO) production in adults?',
+    options: ['Kidneys', 'Liver', 'Spleen', 'Bone Marrow'],
+    correctIndex: 0,
+    explanation: 'Erythropoietin (EPO) is predominantly secreted by interstitial fibroblasts in the renal cortex.',
+  },
+  {
+    question: 'Which nerve provides motor innervation to the diaphragm?',
+    options: ['Phrenic nerve', 'Vagus nerve', 'Sciatic nerve', 'Accessory nerve'],
+    correctIndex: 0,
+    explanation: 'The phrenic nerve arises from cervical nerve roots C3, C4, and C5 to innervate the diaphragm.',
+  },
+  {
+    question: 'Which cell type in the stomach is responsible for secreting hydrochloric acid (HCl)?',
+    options: ['Parietal cells', 'Chief cells', 'G cells', 'Goblet cells'],
+    correctIndex: 0,
+    explanation: 'Parietal (oxyntic) cells in the gastric glands secrete both hydrochloric acid and intrinsic factor.',
+  },
+  {
+    question: 'What is the first-line medication for acute anaphylaxis?',
+    options: ['Epinephrine (Adrenaline)', 'Diphenhydramine', 'Albuterol', 'Hydrocortisone'],
+    correctIndex: 0,
+    explanation: 'Intramuscular epinephrine into the anterolateral thigh is the definitive first-line emergency treatment for anaphylaxis.',
+  },
+  {
+    question: 'Which heart valve separates the left atrium from the left ventricle?',
+    options: ['Mitral (Bicuspid) valve', 'Tricuspid valve', 'Aortic valve', 'Pulmonary valve'],
+    correctIndex: 0,
+    explanation: 'The mitral (bicuspid) valve allows oxygenated blood to flow from the left atrium into the left ventricle.',
+  },
+  {
+    question: 'Deficiency of Vitamin C leads to defective synthesis of which structural protein?',
+    options: ['Collagen', 'Keratin', 'Elastin', 'Myosin'],
+    correctIndex: 0,
+    explanation: 'Vitamin C is a required cofactor for prolyl and lysyl hydroxylase in collagen cross-linking; its deficiency causes scurvy.',
+  },
+  {
+    question: 'Which cranial nerve is responsible for lateral movement of the eyeball (abduction)?',
+    options: ['Abducens nerve (CN VI)', 'Oculomotor nerve (CN III)', 'Trochlear nerve (CN IV)', 'Optic nerve (CN II)'],
+    correctIndex: 0,
+    explanation: 'The abducens nerve (cranial nerve VI) specifically innervates the lateral rectus muscle.',
+  },
+  {
+    question: 'What is the primary mechanism of action of penicillin antibiotics?',
+    options: ['Inhibition of cell wall synthesis', 'Disruption of 30S ribosomes', 'Inhibition of DNA gyrase', 'Inhibition of folic acid synthesis'],
+    correctIndex: 0,
+    explanation: 'Beta-lactams like penicillin inhibit transpeptidase enzymes, preventing bacterial peptidoglycan cell wall cross-linking.',
+  },
+  {
+    question: 'Which endocrine gland secretes calcitonin to help lower blood calcium levels?',
+    options: ['Thyroid gland', 'Parathyroid gland', 'Adrenal gland', 'Pituitary gland'],
+    correctIndex: 0,
+    explanation: 'Parafollicular (C cells) of the thyroid gland secrete calcitonin in response to hypercalcemia.',
+  },
+  {
+    question: 'Which immunoglobulin is the most abundant in human blood serum and crosses the placenta?',
+    options: ['IgG', 'IgA', 'IgM', 'IgE'],
+    correctIndex: 0,
+    explanation: 'IgG constitutes roughly 75–80% of total serum antibodies and is the only immunoglobulin that readily crosses the placenta.',
+  },
+  {
+    question: 'Which brain structure acts as the principal relay center for sensory signals to the cerebral cortex?',
+    options: ['Thalamus', 'Hypothalamus', 'Cerebellum', 'Hippocampus'],
+    correctIndex: 0,
+    explanation: 'The thalamus routes all primary sensory pathways (except olfaction) to their corresponding cortical processing regions.',
+  },
+  {
+    question: 'What is the hallmark physiological finding of Type 1 Diabetes Mellitus?',
+    options: ['Autoimmune destruction of pancreatic beta cells', 'Peripheral insulin resistance', 'Excessive glucagon secretion only', 'Impaired renal glucose reabsorption'],
+    correctIndex: 0,
+    explanation: 'Type 1 diabetes is characterized by T-cell mediated autoimmune destruction of insulin-producing pancreatic beta cells.',
+  },
+  {
+    question: 'Which blood vessel carries deoxygenated blood from the heart to the lungs?',
+    options: ['Pulmonary artery', 'Pulmonary vein', 'Aorta', 'Superior vena cava'],
+    correctIndex: 0,
+    explanation: 'The pulmonary artery is unique because it transports deoxygenated blood away from the right ventricle into the lungs.',
+  },
+  {
+    question: 'Which vitamin is essential for the hepatic synthesis of clotting factors II, VII, IX, and X?',
+    options: ['Vitamin K', 'Vitamin A', 'Vitamin D', 'Vitamin E'],
+    correctIndex: 0,
+    explanation: 'Vitamin K functions as a cofactor for gamma-glutamyl carboxylase, activating coagulation factors II, VII, IX, and X.',
+  },
+  {
+    question: 'What is the functional contractile unit of a skeletal muscle fiber?',
+    options: ['Sarcomere', 'Myofibril', 'Sarcolemma', 'T-tubule'],
+    correctIndex: 0,
+    explanation: 'A sarcomere is the segment between two adjacent Z-lines that shortens during actin-myosin cross-bridge cycling.',
+  },
+];
+
+// ----------------- Country Flags Bank -----------------
+const FLAG_BANK = [
+  { country: 'Japan', emoji: '🇯🇵', capital: 'Tokyo', distractors: ['South Korea', 'China', 'Singapore'] },
+  { country: 'Canada', emoji: '🇨🇦', capital: 'Ottawa', distractors: ['United States', 'Australia', 'New Zealand'] },
+  { country: 'Brazil', emoji: '🇧🇷', capital: 'Brasília', distractors: ['Argentina', 'Colombia', 'Portugal'] },
+  { country: 'Germany', emoji: '🇩🇪', capital: 'Berlin', distractors: ['Belgium', 'Austria', 'Netherlands'] },
+  { country: 'India', emoji: '🇮🇳', capital: 'New Delhi', distractors: ['Pakistan', 'Bangladesh', 'Nepal'] },
+  { country: 'France', emoji: '🇫🇷', capital: 'Paris', distractors: ['Italy', 'Spain', 'Switzerland'] },
+  { country: 'Egypt', emoji: '🇪🇬', capital: 'Cairo', distractors: ['Morocco', 'Saudi Arabia', 'Jordan'] },
+  { country: 'South Africa', emoji: '🇿🇦', capital: 'Pretoria', distractors: ['Kenya', 'Nigeria', 'Ghana'] },
+  { country: 'Argentina', emoji: '🇦🇷', capital: 'Buenos Aires', distractors: ['Uruguay', 'Chile', 'Brazil'] },
+  { country: 'Norway', emoji: '🇳🇴', capital: 'Oslo', distractors: ['Sweden', 'Denmark', 'Finland'] },
+  { country: 'Greece', emoji: '🇬🇷', capital: 'Athens', distractors: ['Cyprus', 'Turkey', 'Italy'] },
+  { country: 'South Korea', emoji: '🇰🇷', capital: 'Seoul', distractors: ['Japan', 'Taiwan', 'Thailand'] },
+  { country: 'Mexico', emoji: '🇲🇽', capital: 'Mexico City', distractors: ['Spain', 'Peru', 'Guatemala'] },
+  { country: 'Australia', emoji: '🇦🇺', capital: 'Canberra', distractors: ['New Zealand', 'United Kingdom', 'Fiji'] },
+  { country: 'Italy', emoji: '🇮🇹', capital: 'Rome', distractors: ['Ireland', 'Hungary', 'Mexico'] },
+];
+
+/**
+ * Generate a visual / geographical flag question from the internal bank.
+ */
+function getFlagQuestion() {
+  const item = FLAG_BANK[Math.floor(Math.random() * FLAG_BANK.length)];
+  const allOptions = shuffle([item.country, ...item.distractors]);
+  const correctIndex = allOptions.indexOf(item.country);
+
+  return {
+    question: `Which country does this flag belong to? ${item.emoji}`,
+    options: allOptions,
+    correctIndex,
+    explanation: `${item.emoji} belongs to ${item.country}. Its capital is ${item.capital}.`,
+  };
+}
+
+/**
+ * Fetch 3 questions from Open Trivia Database API (or fall back to curated pools).
+ */
+async function fetchQuestionsForCategory(categoryKey) {
+  // 1. Medicine & Health -> Purely curated high-yield clinical/medical bank
+  if (categoryKey === 'med') {
+    const pool = shuffle(MEDICAL_BANK);
+    return pool.slice(0, 3);
+  }
+
+  // 2. Geography & Flags -> Mix of country flags and geography
+  if (categoryKey === 'geo') {
+    const selected = [];
+    const usedIndices = new Set();
+    while (selected.length < 3) {
+      const idx = Math.floor(Math.random() * FLAG_BANK.length);
+      if (!usedIndices.has(idx)) {
+        usedIndices.add(idx);
+        const item = FLAG_BANK[idx];
+        const allOptions = shuffle([item.country, ...item.distractors]);
+        selected.push({
+          question: `Which country does this flag belong to? ${item.emoji}`,
+          options: allOptions,
+          correctIndex: allOptions.indexOf(item.country),
+          explanation: `${item.emoji} belongs to ${item.country}. Capital: ${item.capital}.`,
+        });
+      }
+    }
+    return selected;
+  }
+
+  // Map category keys to OpenTDB IDs
+  const openTdbCategoryMap = {
+    sci: 17, // Science & Nature
+    his: 23, // History
+    pop: 11, // Film / Entertainment
+    gen: 9,  // General Knowledge
+  };
+
+  const catId = openTdbCategoryMap[categoryKey];
+
+  if (catId) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 6000);
+
+      const url = `https://opentdb.com/api.php?amount=3&category=${catId}&type=multiple`;
+      const response = await fetch(url, { signal: controller.signal });
+      clearTimeout(timeoutId);
+
+      if (response.ok) {
+        const data = await response.json();
+        if (data.results && data.results.length >= 3) {
+          return data.results.slice(0, 3).map((item) => {
+            const rawQuestion = decodeHtmlEntities(item.question);
+            const correct = decodeHtmlEntities(item.correct_answer);
+            const incorrect = item.incorrect_answers.map(decodeHtmlEntities);
+            const options = shuffle([correct, ...incorrect]);
+            const correctIndex = options.indexOf(correct);
+
+            return {
+              question: rawQuestion.length > 300 ? rawQuestion.slice(0, 297) + '...' : rawQuestion,
+              options: options.map((opt) => (opt.length > 100 ? opt.slice(0, 97) + '...' : opt)),
+              correctIndex,
+              explanation: `The correct answer is: ${correct}`,
+            };
+          });
+        }
+      }
+    } catch (err) {
+      console.error(`OpenTDB fetch failed for ${categoryKey}:`, err.message);
+    }
+  }
+
+  // Fallback to medical questions if external API fails
+  return shuffle(MEDICAL_BANK).slice(0, 3);
+}
+
+// ----------------- State Management -----------------
+// activeGames: gameId -> GameState
+export const activeQuizGames = new Map();
+// pollToGameMap: pollId -> { gameId, roundIndex, correctIndex, chatId }
+export const pollToGameMap = new Map();
+
+const CATEGORY_NAMES = {
+  med: '🩺 Medicine & Health',
+  geo: '🌍 Geography & Flags',
+  sci: '🔬 Science & Nature',
+  his: '📚 History & Books',
+  pop: '🎬 Film & Pop Culture',
+  gen: '🧠 General Knowledge',
+};
+
+/**
+ * Render the interactive setup wizard card.
+ */
+function renderSetupCard(starterName) {
+  return [
+    '<blockquote>',
+    '<b>✦ KAEL QUIZ ARENA ✦</b>',
+    `Starter: ${escapeHtml(starterName)}`,
+    'Rounds: 3 Questions',
+    'Timer: 25s per question',
+    'Mode: Competitive Polls',
+    '</blockquote>',
+    'Choose a category to begin:',
+  ].join('\n');
+}
+
+/**
+ * Build inline keyboard for category selection.
+ */
+function buildSetupKeyboard(gameId) {
+  return new InlineKeyboard()
+    .text('🩺 Medicine & Health', `quiz_cat:med:${gameId}`)
+    .text('🌍 Geography & Flags', `quiz_cat:geo:${gameId}`)
+    .row()
+    .text('🔬 Science & Nature', `quiz_cat:sci:${gameId}`)
+    .text('📚 History & Books', `quiz_cat:his:${gameId}`)
+    .row()
+    .text('🎬 Film & Pop Culture', `quiz_cat:pop:${gameId}`)
+    .text('🧠 General Knowledge', `quiz_cat:gen:${gameId}`)
+    .row()
+    .text('❌ Cancel', `quiz_cancel:${gameId}`);
+}
+
+/**
+ * Build interactive Group vs World Leaderboard keyboard.
+ */
+function buildLeaderboardKeyboard(chatId, activeView = 'group') {
+  const isGroup = activeView === 'group';
+  const targetId = chatId || 'global';
+  return new InlineKeyboard()
+    .text(isGroup ? '• 👥 Group •' : '👥 Group', `quiz_lb:group:${targetId}`)
+    .text(!isGroup ? '• 🌍 World •' : '🌍 World', `quiz_lb:world:${targetId}`);
+}
+
+/**
+ * Run a multi-round quiz match.
+ */
+async function runQuizMatch(game, api) {
+  game.status = 'playing';
+
+  for (let roundIndex = 0; roundIndex < game.questions.length; roundIndex++) {
+    if (game.status !== 'playing') break;
+
+    const q = game.questions[roundIndex];
+    game.currentRound = roundIndex + 1;
+
+    try {
+      const pollMsg = await api.sendPoll(game.chatId, `[Round ${roundIndex + 1}/3] ${q.question}`, q.options, {
+        type: 'quiz',
+        is_anonymous: false, // CRITICAL: Allows receiving user details in poll_answer!
+        correct_option_id: q.correctIndex,
+        open_period: 25,     // Native 25-second countdown timer
+        explanation: q.explanation || 'Good job!',
+      });
+
+      const pollId = pollMsg.poll?.id;
+      if (pollId) {
+        pollToGameMap.set(String(pollId), {
+          gameId: game.gameId,
+          roundIndex,
+          correctIndex: q.correctIndex,
+          chatId: game.chatId,
+        });
+      }
+    } catch (err) {
+      console.error(`Failed to dispatch Quiz poll in round ${roundIndex + 1}:`, err.message);
+    }
+
+    // Wait 25s (native timer) + 2s grace window before next round
+    await new Promise((resolve) => setTimeout(resolve, 27000));
+  }
+
+  // Match ended: finalize results
+  await finalizeQuizMatch(game, api);
+}
+
+/**
+ * Finalize the Quiz Arena match, tally scores, and post the celebratory scorecard.
+ */
+async function finalizeQuizMatch(game, api) {
+  if (game.status === 'completed') return;
+  game.status = 'completed';
+
+  activeQuizGames.delete(game.gameId);
+
+  const players = Array.from(game.scores.values());
+  // Sort players by correct answers descending
+  players.sort((a, b) => b.correctCount - a.correctCount);
+
+  const totalQuestions = game.questions.length || 3;
+  const maxScore = players.length > 0 ? players[0].correctCount : 0;
+
+  // Mark winner(s)
+  const preparedStats = players.map((p) => ({
+    userId: p.userId,
+    username: p.username || '',
+    fullName: p.name || 'Anonymous',
+    correctCount: p.correctCount,
+    isWinner: p.correctCount > 0 && p.correctCount === maxScore,
+  }));
+
+  // Update Turso DB
+  try {
+    await recordQuizResult(game.chatId, preparedStats);
+  } catch (err) {
+    console.error('Failed to save Quiz match results to Turso:', err.message);
+  }
+
+  // Format Results Card
+  const categoryName = CATEGORY_NAMES[game.category] || 'General';
+  const medals = ['🥇', '🥈', '🥉'];
+
+  let scoreLines = '';
+  if (players.length === 0) {
+    scoreLines = '• <i>No answers were submitted during this match.</i>';
+  } else {
+    scoreLines = players
+      .map((p, idx) => {
+        const medal = medals[idx] || '•';
+        const targetTag = p.correctCount === totalQuestions ? ' 🎯' : '';
+        return `${medal} <b>${userLink(p.userId, p.name)}</b> — ${p.correctCount}/${totalQuestions} Correct${targetTag}`;
+      })
+      .join('\n');
+  }
+
+  const resultsCard = [
+    '<blockquote>',
+    '🏆 <b>✦ QUIZ ARENA RESULTS ✦</b>',
+    `Category: ${categoryName}`,
+    `Questions: ${totalQuestions}`,
+    '',
+    scoreLines,
+    '',
+    'Well played everyone!',
+    '</blockquote>',
+    '',
+    DEV_FOOTER,
+  ].join('\n');
+
+  const keyboard = new InlineKeyboard().text('🔄 Play Again', `quiz_again:${game.gameId}`);
+
+  try {
+    await api.sendMessage(game.chatId, resultsCard, {
+      reply_markup: keyboard,
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      disable_web_page_preview: true,
+    });
+  } catch (err) {
+    console.error('Failed to post Quiz Arena scorecard:', err.message);
+  }
+}
+
+/**
+ * Render the interactive Quiz Leaderboard (Group vs World).
+ */
+async function renderQuizLeaderboardCard(chatId, viewMode = 'group') {
+  const isGroup = viewMode === 'group' && chatId && chatId !== 'global';
+  const rows = await getQuizLeaderboard(10, isGroup ? chatId : null);
+
+  const scopeLabel = isGroup ? 'GROUP' : 'WORLD';
+  const keyboard = buildLeaderboardKeyboard(chatId, viewMode);
+
+  if (!rows || rows.length === 0) {
+    const emptyText = [
+      `✦ <b>QUIZ ARENA LEADERBOARD — ${scopeLabel}</b>`,
+      `<blockquote>No quiz stats recorded in this ${isGroup ? 'group' : 'board'} yet. Challenge your chat with /quiz!</blockquote>`,
+      '',
+      '<i>Switch views with the buttons below.</i>',
+      '',
+      DEV_FOOTER,
+    ].join('\n');
+    return { text: emptyText, keyboard };
+  }
+
+  const medals = ['🥇', '🥈', '🥉'];
+  const lines = rows.map((row, idx) => {
+    const rankPrefix = medals[idx] || `${idx + 1}.`;
+    const name = row.full_name || (row.username ? `@${row.username}` : 'Player');
+    const winWord = row.wins === 1 ? 'Win' : 'Wins';
+    return `${rankPrefix} ${userLink(row.user_id, name)} — <b>${row.correct_answers} Correct</b> (${row.wins} ${winWord} • ${row.games_played} games)`;
+  });
+
+  const card = [
+    `✦ <b>QUIZ ARENA LEADERBOARD — ${scopeLabel}</b>`,
+    '<blockquote>Top 10 Trivia Masters. Knowledge is power.</blockquote>',
+    '',
+    `<blockquote>${lines.join('\n')}</blockquote>`,
+    '',
+    '<i>Switch views with the buttons below.</i>',
+    '',
+    DEV_FOOTER,
+  ].join('\n');
+
+  return { text: card, keyboard };
+}
+
+// ----------------- Command & Callback Handlers -----------------
+
+/**
+ * 1. /quiz: Start category selection wizard
+ */
+quizComposer.command('quiz', async (ctx) => {
+  const chatId = ctx.chat.id;
+
+  // Prevent multiple open setups in the same chat
+  for (const g of activeQuizGames.values()) {
+    if (String(g.chatId) === String(chatId) && (g.status === 'setup' || g.status === 'playing')) {
+      await ctx.reply('⚠️ A Quiz Arena session is already running in this chat!', {
+        reply_parameters: { message_id: ctx.message.message_id },
+      });
+      return;
+    }
+  }
+
+  const gameId = crypto.randomUUID().slice(0, 8);
+  const starterId = ctx.from?.id;
+  const starterName = ctx.from?.first_name || ctx.from?.username || 'Player';
+
+  const setupText = renderSetupCard(starterName);
+  const keyboard = buildSetupKeyboard(gameId);
+
+  let sentMessage;
+  try {
+    sentMessage = await ctx.reply(setupText, {
+      reply_markup: keyboard,
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      disable_web_page_preview: true,
+    });
+  } catch (err) {
+    console.error('Failed to send Quiz setup wizard:', err.message);
+    return;
+  }
+
+  const game = {
+    gameId,
+    chatId: String(chatId),
+    messageId: sentMessage.message_id,
+    starterId,
+    starterName,
+    category: null,
+    status: 'setup',
+    questions: [],
+    currentRound: 0,
+    scores: new Map(), // userId -> { userId, name, username, correctCount }
+  };
+
+  activeQuizGames.set(gameId, game);
+});
+
+/**
+ * 2. Category Selection Callback (quiz_cat:<category>:<gameId>)
+ */
+quizComposer.callbackQuery(/^quiz_cat:([a-z]+):(.+)$/, async (ctx) => {
+  const categoryKey = ctx.match[1];
+  const gameId = ctx.match[2];
+
+  const game = activeQuizGames.get(gameId);
+  if (!game || game.status !== 'setup') {
+    return ctx.answerCallbackQuery({ text: '⚠️ This quiz setup has expired.', show_alert: true });
+  }
+
+  // Authorization check: Only starter or group admins can pick category
+  const isStarter = ctx.from.id === game.starterId;
+  const isAdmin = await isGroupAdmin(ctx.api, game.chatId, ctx.from.id);
+
+  if (!isStarter && !isAdmin) {
+    return ctx.answerCallbackQuery({
+      text: '⚠️ Only the quiz starter or chat admins can pick a category!',
+      show_alert: true,
+    });
+  }
+
+  game.category = categoryKey;
+  game.status = 'loading';
+
+  await ctx.answerCallbackQuery({ text: 'Starting match...' });
+
+  const categoryName = CATEGORY_NAMES[categoryKey] || 'General';
+
+  try {
+    await ctx.api.editMessageText(
+      game.chatId,
+      game.messageId,
+      `<blockquote><b>✦ QUIZ ARENA ✦</b>\nCategory: <b>${categoryName}</b>\nPreparing 3 questions... Get ready!</blockquote>`,
+      {
+        parse_mode: 'HTML',
+        link_preview_options: { is_disabled: true },
+        disable_web_page_preview: true,
+      }
+    );
+  } catch (err) { }
+
+  // Fetch 3 questions
+  game.questions = await fetchQuestionsForCategory(categoryKey);
+
+  // Short pause before Round 1
+  setTimeout(() => {
+    runQuizMatch(game, ctx.api).catch((err) => {
+      console.error('Error running quiz match:', err.message);
+    });
+  }, 2000);
+});
+
+/**
+ * 3. Cancel Quiz Setup (quiz_cancel:<gameId>)
+ */
+quizComposer.callbackQuery(/^quiz_cancel:(.+)$/, async (ctx) => {
+  const gameId = ctx.match[1];
+  const game = activeQuizGames.get(gameId);
+
+  if (!game) {
+    return ctx.answerCallbackQuery({ text: '⚠️ Quiz setup not found.', show_alert: true });
+  }
+
+  const isStarter = ctx.from.id === game.starterId;
+  const isAdmin = await isGroupAdmin(ctx.api, game.chatId, ctx.from.id);
+
+  if (!isStarter && !isAdmin) {
+    return ctx.answerCallbackQuery({
+      text: '⚠️ Only the quiz starter or chat admins can cancel!',
+      show_alert: true,
+    });
+  }
+
+  activeQuizGames.delete(gameId);
+  await ctx.answerCallbackQuery({ text: 'Quiz setup cancelled.' });
+
+  try {
+    await ctx.api.editMessageText(
+      game.chatId,
+      game.messageId,
+      '<blockquote><b>✦ QUIZ ARENA ✦</b>\n🚫 Quiz cancelled by host.</blockquote>',
+      {
+        parse_mode: 'HTML',
+        link_preview_options: { is_disabled: true },
+        disable_web_page_preview: true,
+      }
+    );
+  } catch (err) { }
+});
+
+/**
+ * 4. Play Again Callback (quiz_again:<gameId>)
+ */
+quizComposer.callbackQuery(/^quiz_again:(.+)$/, async (ctx) => {
+  await ctx.answerCallbackQuery();
+
+  const starterName = ctx.from.first_name || ctx.from.username || 'Player';
+  const newGameId = crypto.randomUUID().slice(0, 8);
+
+  const setupText = renderSetupCard(starterName);
+  const keyboard = buildSetupKeyboard(newGameId);
+
+  let sentMessage;
+  try {
+    sentMessage = await ctx.reply(setupText, {
+      reply_markup: keyboard,
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      disable_web_page_preview: true,
+    });
+  } catch (err) {
+    return;
+  }
+
+  const game = {
+    gameId: newGameId,
+    chatId: String(ctx.chat.id),
+    messageId: sentMessage.message_id,
+    starterId: ctx.from.id,
+    starterName,
+    category: null,
+    status: 'setup',
+    questions: [],
+    currentRound: 0,
+    scores: new Map(),
+  };
+
+  activeQuizGames.set(newGameId, game);
+});
+
+/**
+ * 5. Handle Native Poll Answers (bot.on('poll_answer'))
+ */
+quizComposer.on('poll_answer', async (ctx) => {
+  const pollAnswer = ctx.pollAnswer;
+  if (!pollAnswer || !pollAnswer.poll_id) return;
+
+  const mapping = pollToGameMap.get(String(pollAnswer.poll_id));
+  if (!mapping) return;
+
+  const game = activeQuizGames.get(mapping.gameId);
+  if (!game || game.status !== 'playing') return;
+
+  const user = pollAnswer.user;
+  if (!user || !user.id) return;
+
+  const chosenOption = pollAnswer.option_ids?.[0];
+  const isCorrect = chosenOption === mapping.correctIndex;
+
+  const userId = user.id;
+  const displayName = user.first_name || user.username || 'Player';
+  const username = user.username || '';
+
+  if (!game.scores.has(userId)) {
+    game.scores.set(userId, {
+      userId,
+      name: displayName,
+      username,
+      correctCount: 0,
+    });
+  }
+
+  if (isCorrect) {
+    const record = game.scores.get(userId);
+    record.correctCount += 1;
+  }
+});
+
+/**
+ * 6. Leaderboard View Toggle (quiz_lb:<group|world>:<chatId>)
+ */
+quizComposer.callbackQuery(/^quiz_lb:(group|world):(.+)$/, async (ctx) => {
+  const viewMode = ctx.match[1];
+  const targetChatId = ctx.match[2];
+
+  await ctx.answerCallbackQuery();
+
+  const { text, keyboard } = await renderQuizLeaderboardCard(targetChatId, viewMode);
+
+  try {
+    await ctx.editMessageText(text, {
+      reply_markup: keyboard,
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      disable_web_page_preview: true,
+    });
+  } catch (err) { }
+});
+
+/**
+ * 7. /quizleaderboard: View Quiz Arena Rankings
+ */
+quizComposer.command(['quizleaderboard', 'quizLeaderboard'], async (ctx) => {
+  const chatId = ctx.chat?.id ? String(ctx.chat.id) : null;
+  const isPrivate = ctx.chat?.type === 'private';
+  const defaultView = isPrivate ? 'world' : 'group';
+
+  const { text, keyboard } = await renderQuizLeaderboardCard(chatId, defaultView);
+
+  await ctx.reply(text, {
+    reply_markup: keyboard,
+    parse_mode: 'HTML',
+    link_preview_options: { is_disabled: true },
+    disable_web_page_preview: true,
+  });
+});
+

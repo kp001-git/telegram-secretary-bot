@@ -72,6 +72,30 @@ await db.execute(`
   );
 `);
 
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS quiz_leaderboard (
+    user_id INTEGER PRIMARY KEY,
+    username TEXT,
+    full_name TEXT,
+    wins INTEGER DEFAULT 0,
+    correct_answers INTEGER DEFAULT 0,
+    games_played INTEGER DEFAULT 0
+  );
+`);
+
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS quiz_group_stats (
+    chat_id TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    username TEXT,
+    full_name TEXT,
+    wins INTEGER DEFAULT 0,
+    correct_answers INTEGER DEFAULT 0,
+    games_played INTEGER DEFAULT 0,
+    PRIMARY KEY (chat_id, user_id)
+  );
+`);
+
 export async function saveMessage(chatId, role, content) {
   try {
     await db.execute({
@@ -301,5 +325,91 @@ export async function getAllOpenKeynesGames() {
     return [];
   }
 }
+
+// ----------------- Quiz Arena DB Helpers -----------------
+
+export async function recordQuizResult(chatId, playerStats) {
+  if (!playerStats || playerStats.length === 0) return;
+  const statements = [];
+
+  for (const p of playerStats) {
+    const userId = Number(p.userId);
+    const username = p.username ? String(p.username).trim() : null;
+    const fullName = p.fullName || p.name || 'Anonymous';
+    const isWinner = p.isWinner ? 1 : 0;
+    const correctCount = Number(p.correctCount || 0);
+
+    // 1. World Leaderboard
+    statements.push({
+      sql: `
+        INSERT INTO quiz_leaderboard (user_id, username, full_name, wins, correct_answers, games_played)
+        VALUES (?, ?, ?, ?, ?, 1)
+        ON CONFLICT(user_id) DO UPDATE SET
+          username = COALESCE(excluded.username, quiz_leaderboard.username),
+          full_name = excluded.full_name,
+          wins = quiz_leaderboard.wins + excluded.wins,
+          correct_answers = quiz_leaderboard.correct_answers + excluded.correct_answers,
+          games_played = quiz_leaderboard.games_played + 1
+      `,
+      args: [userId, username, fullName, isWinner, correctCount],
+    });
+
+    // 2. Group Leaderboard (if in a group chat)
+    if (chatId) {
+      statements.push({
+        sql: `
+          INSERT INTO quiz_group_stats (chat_id, user_id, username, full_name, wins, correct_answers, games_played)
+          VALUES (?, ?, ?, ?, ?, ?, 1)
+          ON CONFLICT(chat_id, user_id) DO UPDATE SET
+            username = COALESCE(excluded.username, quiz_group_stats.username),
+            full_name = excluded.full_name,
+            wins = quiz_group_stats.wins + excluded.wins,
+            correct_answers = quiz_group_stats.correct_answers + excluded.correct_answers,
+            games_played = quiz_group_stats.games_played + 1
+        `,
+        args: [String(chatId), userId, username, fullName, isWinner, correctCount],
+      });
+    }
+  }
+
+  try {
+    await db.batch(statements, 'write');
+  } catch (err) {
+    console.error('Failed to record Quiz result in Turso:', err.message);
+  }
+}
+
+export async function getQuizLeaderboard(limit = 10, chatId = null) {
+  try {
+    if (chatId) {
+      const res = await db.execute({
+        sql: `
+          SELECT user_id, username, full_name, wins, correct_answers, games_played
+          FROM quiz_group_stats
+          WHERE chat_id = ?
+          ORDER BY correct_answers DESC, wins DESC
+          LIMIT ?
+        `,
+        args: [String(chatId), limit],
+      });
+      return res.rows;
+    }
+
+    const res = await db.execute({
+      sql: `
+        SELECT user_id, username, full_name, wins, correct_answers, games_played
+        FROM quiz_leaderboard
+        ORDER BY correct_answers DESC, wins DESC
+        LIMIT ?
+      `,
+      args: [limit],
+    });
+    return res.rows;
+  } catch (err) {
+    console.error('Failed to get quiz leaderboard:', err.message);
+    return [];
+  }
+}
+
 
 

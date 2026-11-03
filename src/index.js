@@ -4,6 +4,7 @@ import { config } from './config.js';
 import { saveMessage, getChatHistory, clearChatHistory, trackActiveChat } from './db.js';
 import { generateResponse, botMetrics } from './llm.js';
 import { keynesComposer, dropHourlyGames, restoreActiveGamesOnStartup } from './games/keynes.js';
+import { quizComposer } from './games/quiz.js';
 
 if (!config.telegramToken || !config.groqApiKey) {
   console.error('Error: Missing TELEGRAM_BOT_TOKEN or GROQ_API_KEY in environment.');
@@ -227,6 +228,8 @@ async function executeHelp(ctx) {
     '*Mini-Games:*',
     '• /johnmay — Keynesian Beauty Contest (0–100)',
     '• /johnmayleaderboard — Beauty contest leaderboard',
+    '• /quiz — Competitive 3-round trivia quiz arena',
+    '• /quizleaderboard — Quiz arena rankings',
     '',
     '━━━━━━━━━━━━━━━━━━━━',
     '👨‍💻 *Developer:* @souldumpp',
@@ -289,6 +292,7 @@ async function executeClear(ctx) {
 
 // Mount modular mini-games
 bot.use(keynesComposer);
+bot.use(quizComposer);
 
 // Register Telegram command listeners
 bot.command('start', executeStart);
@@ -501,6 +505,8 @@ async function registerCommands() {
     { command: 'help', description: 'Display command manual & support' },
     { command: 'johnmay', description: 'Start  Contest (0–100)' },
     { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
+    { command: 'quiz', description: 'Start a multi-round trivia quiz' },
+    { command: 'quizleaderboard', description: 'View the quiz arena leaderboard' },
     { command: 'about', description: 'About Kael and developer credits' },
     { command: 'status', description: 'System diagnostics & health' },
     { command: 'mute', description: 'Pause auto-responses for 30m' },
@@ -515,6 +521,8 @@ async function registerCommands() {
     { command: 'help', description: 'Display command manual & support' },
     { command: 'johnmay', description: 'Start  Contest (0–100)' },
     { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
+    { command: 'quiz', description: 'Start a multi-round trivia quiz' },
+    { command: 'quizleaderboard', description: 'View the quiz arena leaderboard' },
     { command: 'status', description: 'System diagnostics & health' },
     { command: 'mute', description: 'Pause auto-responses for 30m' },
     { command: 'unmute', description: 'Resume auto-responses immediately' },
@@ -527,6 +535,8 @@ async function registerCommands() {
     { command: 'help', description: 'Display command manual & support' },
     { command: 'johnmay', description: 'Start  Contest (0–100)' },
     { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
+    { command: 'quiz', description: 'Start a multi-round trivia quiz' },
+    { command: 'quizleaderboard', description: 'View the quiz arena leaderboard' },
   ];
 
   try {
