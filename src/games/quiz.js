@@ -354,7 +354,7 @@ async function runQuizMatch(game, api) {
         type: 'quiz',
         is_anonymous: false, // CRITICAL: Allows receiving user details in poll_answer!
         correct_option_id: q.correctIndex,
-        open_period: 25,     // Native 25-second countdown timer
+        open_period: 20,     // Native 25-second countdown timer
         explanation: q.explanation || 'Good job!',
       });
 
