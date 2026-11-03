@@ -48,6 +48,30 @@ await db.execute(`
   );
 `);
 
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS active_keynes_games (
+    game_id TEXT PRIMARY KEY,
+    chat_id TEXT NOT NULL,
+    message_id INTEGER,
+    host_user_id TEXT NOT NULL,
+    host_name TEXT,
+    status TEXT DEFAULT 'open',
+    is_automated INTEGER DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+`);
+
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS keynes_picks (
+    game_id TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    display_name TEXT NOT NULL,
+    username TEXT,
+    pick INTEGER NOT NULL,
+    PRIMARY KEY (game_id, user_id)
+  );
+`);
+
 export async function saveMessage(chatId, role, content) {
   try {
     await db.execute({
@@ -113,4 +137,169 @@ export async function getActiveGroupChatIds() {
     return [];
   }
 }
+
+// ----------------- Active Game & Pick Persistence -----------------
+
+export async function saveActiveKeynesGame(game) {
+  try {
+    await db.execute({
+      sql: `
+        INSERT INTO active_keynes_games (game_id, chat_id, message_id, host_user_id, host_name, status, is_automated, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(game_id) DO UPDATE SET
+          message_id = COALESCE(excluded.message_id, active_keynes_games.message_id),
+          status = excluded.status
+      `,
+      args: [
+        String(game.gameId),
+        String(game.chatId),
+        game.messageId || null,
+        String(game.hostUserId || 'SYSTEM'),
+        game.hostName || 'Host',
+        game.status || 'open',
+        game.isAutomated ? 1 : 0,
+        game.createdAt || Date.now(),
+      ],
+    });
+  } catch (err) {
+    console.error(`Failed to save active Keynes game ${game.gameId}:`, err.message);
+  }
+}
+
+export async function updateActiveKeynesGameMessageId(gameId, messageId) {
+  try {
+    await db.execute({
+      sql: 'UPDATE active_keynes_games SET message_id = ? WHERE game_id = ?',
+      args: [messageId, String(gameId)],
+    });
+  } catch (err) {
+    console.error(`Failed to update message_id for Keynes game ${gameId}:`, err.message);
+  }
+}
+
+export async function updateActiveKeynesGameStatus(gameId, status) {
+  try {
+    await db.execute({
+      sql: 'UPDATE active_keynes_games SET status = ? WHERE game_id = ?',
+      args: [status, String(gameId)],
+    });
+  } catch (err) {
+    console.error(`Failed to update status for Keynes game ${gameId}:`, err.message);
+  }
+}
+
+export async function getActiveKeynesGame(gameId) {
+  try {
+    const res = await db.execute({
+      sql: 'SELECT * FROM active_keynes_games WHERE game_id = ?',
+      args: [String(gameId)],
+    });
+    if (res.rows.length === 0) return null;
+    const r = res.rows[0];
+    return {
+      gameId: String(r.game_id),
+      chatId: String(r.chat_id),
+      messageId: r.message_id,
+      hostUserId: String(r.host_user_id),
+      hostName: r.host_name,
+      status: r.status,
+      isAutomated: Boolean(r.is_automated),
+      createdAt: Number(r.created_at),
+    };
+  } catch (err) {
+    console.error(`Failed to fetch active Keynes game ${gameId}:`, err.message);
+    return null;
+  }
+}
+
+export async function saveKeynesPick(gameId, pickObj) {
+  try {
+    await db.execute({
+      sql: `
+        INSERT INTO keynes_picks (game_id, user_id, display_name, username, pick)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(game_id, user_id) DO UPDATE SET
+          display_name = excluded.display_name,
+          username = excluded.username,
+          pick = excluded.pick
+      `,
+      args: [
+        String(gameId),
+        Number(pickObj.userId),
+        pickObj.name || pickObj.displayName || 'Player',
+        pickObj.username || null,
+        Number(pickObj.pick),
+      ],
+    });
+  } catch (err) {
+    console.error(`Failed to save pick for user ${pickObj.userId} in game ${gameId}:`, err.message);
+  }
+}
+
+export async function getKeynesPicks(gameId) {
+  try {
+    const res = await db.execute({
+      sql: 'SELECT user_id, display_name, username, pick FROM keynes_picks WHERE game_id = ?',
+      args: [String(gameId)],
+    });
+    const picks = new Map();
+    for (const r of res.rows) {
+      picks.set(Number(r.user_id), {
+        userId: Number(r.user_id),
+        name: r.display_name,
+        fullName: r.display_name,
+        username: r.username || '',
+        pick: Number(r.pick),
+      });
+    }
+    return picks;
+  } catch (err) {
+    console.error(`Failed to get picks for Keynes game ${gameId}:`, err.message);
+    return new Map();
+  }
+}
+
+export async function getOpenKeynesGameForChat(chatId) {
+  try {
+    const res = await db.execute({
+      sql: "SELECT * FROM active_keynes_games WHERE chat_id = ? AND status = 'open' LIMIT 1",
+      args: [String(chatId)],
+    });
+    if (res.rows.length === 0) return null;
+    const r = res.rows[0];
+    return {
+      gameId: String(r.game_id),
+      chatId: String(r.chat_id),
+      messageId: r.message_id,
+      hostUserId: String(r.host_user_id),
+      hostName: r.host_name,
+      status: r.status,
+      isAutomated: Boolean(r.is_automated),
+      createdAt: Number(r.created_at),
+    };
+  } catch (err) {
+    console.error(`Failed to check open Keynes game in chat ${chatId}:`, err.message);
+    return null;
+  }
+}
+
+export async function getAllOpenKeynesGames() {
+  try {
+    const res = await db.execute("SELECT * FROM active_keynes_games WHERE status = 'open'");
+    return res.rows.map((r) => ({
+      gameId: String(r.game_id),
+      chatId: String(r.chat_id),
+      messageId: r.message_id,
+      hostUserId: String(r.host_user_id),
+      hostName: r.host_name,
+      status: r.status,
+      isAutomated: Boolean(r.is_automated),
+      createdAt: Number(r.created_at),
+    }));
+  } catch (err) {
+    console.error('Failed to get all open Keynes games:', err.message);
+    return [];
+  }
+}
+
 

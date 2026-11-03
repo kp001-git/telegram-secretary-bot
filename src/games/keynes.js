@@ -1,7 +1,18 @@
 import crypto from 'crypto';
 import { Composer, InlineKeyboard } from 'grammy';
 import OpenAI from 'openai';
-import { db, getActiveGroupChatIds } from '../db.js';
+import {
+  db,
+  getActiveGroupChatIds,
+  saveActiveKeynesGame,
+  updateActiveKeynesGameMessageId,
+  updateActiveKeynesGameStatus,
+  getActiveKeynesGame,
+  saveKeynesPick,
+  getKeynesPicks,
+  getOpenKeynesGameForChat,
+  getAllOpenKeynesGames,
+} from '../db.js';
 import { config } from '../config.js';
 
 export const keynesComposer = new Composer();
@@ -15,7 +26,7 @@ const groq = config.groqApiKey
   : null;
 
 /**
- * Initialize or ensure the Keynesian Beauty Contest database tables exist.
+ * Initialize or ensure all Keynesian Beauty Contest database tables exist.
  */
 export async function initKeynesDb(database = db) {
   if (typeof database.execute === 'function') {
@@ -45,6 +56,28 @@ export async function initKeynesDb(database = db) {
         title TEXT,
         type TEXT,
         updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    await database.execute(`
+      CREATE TABLE IF NOT EXISTS active_keynes_games (
+        game_id TEXT PRIMARY KEY,
+        chat_id TEXT NOT NULL,
+        message_id INTEGER,
+        host_user_id TEXT NOT NULL,
+        host_name TEXT,
+        status TEXT DEFAULT 'open',
+        is_automated INTEGER DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+    `);
+    await database.execute(`
+      CREATE TABLE IF NOT EXISTS keynes_picks (
+        game_id TEXT NOT NULL,
+        user_id INTEGER NOT NULL,
+        display_name TEXT NOT NULL,
+        username TEXT,
+        pick INTEGER NOT NULL,
+        PRIMARY KEY (game_id, user_id)
       );
     `);
   }
@@ -103,12 +136,14 @@ export async function recordGameResults(chatId, participants, winnerSet) {
 }
 
 /**
- * In-memory state tracking:
- * games: gameId -> GameSession
- * userStateMap: userId -> { awaitingPickFor: gameId }
+ * In-memory active session cache and user input tracking.
+ * Always backed by Turso SQLite persistence.
  */
 export const games = new Map();
 export const userStateMap = new Map();
+
+// Global cached bot username to guarantee reliable deep-link URLs
+let cachedBotUsername = config.botUsername || '';
 
 const DEV_FOOTER = 'dev: <a href="https://t.me/souldumpp">Soul</a>';
 
@@ -238,24 +273,36 @@ Write a sharp, punchy 1-2 sentence witty commentary or roast about how the playe
 }
 
 /**
- * Retrieve the bot username safely.
+ * Dynamically and reliably resolve the bot's username without brackets or 'undefined'.
  */
-async function getBotUsername(apiOrCtx) {
-  if (apiOrCtx?.me?.username) return apiOrCtx.me.username;
-  try {
-    const api = apiOrCtx.api || apiOrCtx;
-    const me = await api.getMe();
-    return me.username;
-  } catch {
-    return 'bot';
+export async function getBotUsername(apiOrCtx) {
+  if (apiOrCtx?.me?.username) {
+    cachedBotUsername = apiOrCtx.me.username;
+    return cachedBotUsername;
   }
+  if (cachedBotUsername) {
+    return cachedBotUsername;
+  }
+  try {
+    const api = apiOrCtx?.api || (typeof apiOrCtx?.getMe === 'function' ? apiOrCtx : null);
+    if (api) {
+      const me = await api.getMe();
+      if (me?.username) {
+        cachedBotUsername = me.username;
+        return cachedBotUsername;
+      }
+    }
+  } catch (err) {
+    console.error('Error fetching bot info in getBotUsername:', err.message);
+  }
+  return config.botUsername || 'Kaelg_Bot';
 }
 
 /**
  * Render the lobby message body with quote UI and clickable profile links.
  */
 function renderLobbyMessage(session) {
-  const count = session.picks.size;
+  const count = session.picks ? session.picks.size : 0;
   const participantLines =
     count > 0
       ? Array.from(session.picks.values())
@@ -263,7 +310,7 @@ function renderLobbyMessage(session) {
         .join('\n')
       : '• <i>No picks yet. Tap below to pick!</i>';
 
-  const hostDisplay = session.hostUserId
+  const hostDisplay = session.hostUserId && session.hostUserId !== 'SYSTEM'
     ? userLink(session.hostUserId, session.hostName)
     : `<b>${escapeHtml(session.hostName || 'Kael (Automated Drop)')}</b>`;
 
@@ -283,11 +330,14 @@ function renderLobbyMessage(session) {
 }
 
 /**
- * Construct the inline keyboard for a game lobby.
+ * Construct the inline keyboard for a game lobby with verified valid bot username.
  */
 function buildLobbyKeyboard(gameId, botUsername) {
+  const cleanUsername = (botUsername || config.botUsername || 'Kaelg_Bot').replace(/^@/, '').trim();
+  const deepLink = `https://t.me/${cleanUsername}?start=keynes_${gameId}`;
+
   return new InlineKeyboard()
-    .url('🔢 Pick a Number', `https://t.me/${botUsername}?start=keynes_${gameId}`)
+    .url('🔢 Pick a Number', deepLink)
     .row()
     .text('🏆 Reveal Results', `keynes_reveal_${gameId}`)
     .text('❌ Cancel Game', `keynes_cancel_${gameId}`);
@@ -305,6 +355,42 @@ function buildLeaderboardKeyboard(chatId, activeView = 'group') {
 }
 
 /**
+ * Load or populate a game session from in-memory cache or Turso persistence.
+ */
+export async function getOrLoadGameSession(gameId) {
+  let session = games.get(gameId);
+  if (session) {
+    if (!session.picks || session.picks.size === 0) {
+      session.picks = await getKeynesPicks(gameId);
+    }
+    return session;
+  }
+
+  // Fallback to querying Turso SQLite
+  const dbGame = await getActiveKeynesGame(gameId);
+  if (!dbGame) return null;
+
+  const picks = await getKeynesPicks(gameId);
+
+  session = {
+    gameId: dbGame.gameId,
+    chatId: dbGame.chatId,
+    messageId: dbGame.messageId,
+    hostUserId: dbGame.hostUserId,
+    hostName: dbGame.hostName,
+    isAutomated: dbGame.isAutomated,
+    createdAt: dbGame.createdAt,
+    status: dbGame.status,
+    picks,
+    expireTimer: null,
+    debounceTimer: null,
+  };
+
+  games.set(gameId, session);
+  return session;
+}
+
+/**
  * Core result calculation & final message publisher.
  * Reusable for both manual reveal (button) and 10-minute auto-reveal.
  */
@@ -312,6 +398,8 @@ export async function finalizeGameSession(session, api) {
   if (session.status !== 'open') return;
 
   session.status = 'closed';
+  await updateActiveKeynesGameStatus(session.gameId, 'closed');
+
   if (session.expireTimer) {
     clearTimeout(session.expireTimer);
     session.expireTimer = null;
@@ -321,11 +409,17 @@ export async function finalizeGameSession(session, api) {
     session.debounceTimer = null;
   }
 
-  // Remove from active games map
+  // Remove from active in-memory games map
   games.delete(session.gameId);
 
+  // Reload picks from Turso to guarantee 100% accuracy across restarts
+  const picksFromDb = await getKeynesPicks(session.gameId);
+  if (picksFromDb && picksFromDb.size > 0) {
+    session.picks = picksFromDb;
+  }
+
   // If < 2 players participated
-  if (session.picks.size < 2) {
+  if (!session.picks || session.picks.size < 2) {
     const expiredCard = [
       '✦ <b>KEYNES</b>',
       '<blockquote>⌛ <b>Time\'s up!</b>',
@@ -443,13 +537,20 @@ export async function finalizeGameSession(session, api) {
 
 /**
  * Programmatically or manually start a Keynesian Beauty Contest game session.
+ * Persists the game to Turso and starts the 10-minute timer.
  */
 export async function createGameSession(api, { chatId, hostUserId = null, hostName = 'Kael (Automated Drop)', isAutomated = false }) {
-  // Prevent duplicate games in the same chat
+  // Check in-memory active games
   for (const s of games.values()) {
     if (String(s.chatId) === String(chatId) && s.status === 'open') {
       return null;
     }
+  }
+
+  // Check Turso DB for open game in this chat
+  const existingDbGame = await getOpenKeynesGameForChat(chatId);
+  if (existingDbGame) {
+    return null;
   }
 
   const gameId = crypto.randomUUID().slice(0, 8);
@@ -457,9 +558,9 @@ export async function createGameSession(api, { chatId, hostUserId = null, hostNa
 
   const session = {
     gameId,
-    chatId,
+    chatId: String(chatId),
     messageId: null,
-    hostUserId: isAutomated ? 'SYSTEM' : hostUserId,
+    hostUserId: isAutomated ? 'SYSTEM' : (hostUserId ? String(hostUserId) : 'SYSTEM'),
     hostName,
     isAutomated: Boolean(isAutomated || hostUserId === 'SYSTEM' || !hostUserId),
     createdAt: Date.now(),
@@ -487,6 +588,10 @@ export async function createGameSession(api, { chatId, hostUserId = null, hostNa
 
   session.messageId = sentMessage.message_id;
 
+  // Persist session to Turso
+  await saveActiveKeynesGame(session);
+  games.set(gameId, session);
+
   // 10-minute Auto-Reveal / Auto-Finalize Timer
   session.expireTimer = setTimeout(async () => {
     try {
@@ -496,8 +601,45 @@ export async function createGameSession(api, { chatId, hostUserId = null, hostNa
     }
   }, 10 * 60 * 1000);
 
-  games.set(gameId, session);
   return session;
+}
+
+/**
+ * Reschedule timers for all open games on server boot.
+ */
+export async function restoreActiveGamesOnStartup(api) {
+  try {
+    await getBotUsername(api);
+    const openGames = await getAllOpenKeynesGames();
+    if (!openGames || openGames.length === 0) return;
+
+    console.log(`Restoring ${openGames.length} active Keynes game(s) from Turso...`);
+
+    for (const g of openGames) {
+      const picks = await getKeynesPicks(g.gameId);
+      const session = {
+        ...g,
+        picks,
+        expireTimer: null,
+        debounceTimer: null,
+      };
+
+      const elapsed = Date.now() - g.createdAt;
+      const remainingTime = Math.max(1000, 10 * 60 * 1000 - elapsed);
+
+      session.expireTimer = setTimeout(async () => {
+        try {
+          await finalizeGameSession(session, api);
+        } catch (err) {
+          console.error(`Error in restored auto-reveal for game ${g.gameId}:`, err.message);
+        }
+      }, remainingTime);
+
+      games.set(g.gameId, session);
+    }
+  } catch (err) {
+    console.error('Failed to restore active Keynes games on startup:', err.message);
+  }
 }
 
 /**
@@ -506,6 +648,7 @@ export async function createGameSession(api, { chatId, hostUserId = null, hostNa
  */
 export async function dropHourlyGames(api) {
   try {
+    await getBotUsername(api);
     const chatIds = await getActiveGroupChatIds();
     if (!chatIds || chatIds.length === 0) return;
 
@@ -666,6 +809,14 @@ keynesComposer.command('johnmay', async (ctx) => {
     }
   }
 
+  const existingDbGame = await getOpenKeynesGameForChat(chatId);
+  if (existingDbGame) {
+    await ctx.reply('⚠️ There is already an active Keynes game in this chat! Complete or cancel it first.', {
+      reply_parameters: { message_id: ctx.message.message_id },
+    });
+    return;
+  }
+
   const hostUserId = ctx.from?.id;
   const hostName = ctx.from?.first_name || ctx.from?.username || 'Host';
 
@@ -693,7 +844,7 @@ keynesComposer.command('start', async (ctx, next) => {
 
   if (match.startsWith('keynes_')) {
     const gameId = match.slice('keynes_'.length).trim();
-    const session = games.get(gameId);
+    const session = await getOrLoadGameSession(gameId);
 
     if (
       !session ||
@@ -758,7 +909,7 @@ keynesComposer.on('message:text', async (ctx, next) => {
         return;
       }
 
-      const session = games.get(state.gameId || state.awaitingPickFor);
+      const session = await getOrLoadGameSession(state.gameId || state.awaitingPickFor);
       if (!session || session.status !== 'open') {
         userStateMap.delete(userId);
         await ctx.reply(
@@ -776,13 +927,19 @@ keynesComposer.on('message:text', async (ctx, next) => {
       const username = ctx.from.username || '';
       const fullName = [ctx.from.first_name, ctx.from.last_name].filter(Boolean).join(' ') || displayName;
 
-      session.picks.set(ctx.from.id, {
+      const pickData = {
         userId: ctx.from.id,
         name: displayName,
         fullName,
         username,
         pick: num,
-      });
+      };
+
+      // In-memory update
+      session.picks.set(ctx.from.id, pickData);
+
+      // Turso SQLite persistence
+      await saveKeynesPick(session.gameId, pickData);
 
       userStateMap.delete(userId);
 
@@ -804,10 +961,10 @@ keynesComposer.on('message:text', async (ctx, next) => {
  */
 keynesComposer.callbackQuery(/^keynes_reveal_(.+)$/, async (ctx) => {
   const gameId = ctx.match[1];
-  const session = games.get(gameId);
+  const session = await getOrLoadGameSession(gameId);
 
   if (!session) {
-    return ctx.answerCallbackQuery({ text: '⚠️ Game not found or expired.', show_alert: true });
+    return ctx.answerCallbackQuery({ text: '⚠️ Game not found or already closed.', show_alert: true });
   }
 
   if (session.status !== 'open') {
@@ -815,13 +972,13 @@ keynesComposer.callbackQuery(/^keynes_reveal_(.+)$/, async (ctx) => {
   }
 
   const isAutomated = session.isAutomated || session.hostUserId === 'SYSTEM' || !session.hostUserId;
-  const isHost = session.hostUserId && ctx.from.id === session.hostUserId;
+  const isHost = session.hostUserId && String(ctx.from.id) === String(session.hostUserId);
   const isAdmin = await isGroupAdmin(ctx.api, session.chatId, ctx.from.id);
 
   if (isAutomated) {
     if (!isAdmin) {
       return ctx.answerCallbackQuery({
-        text: '⚠️ For automated rounds, only group admins can reveal or cancel early! Or wait for the 10m timer.',
+        text: '⚠️ Only admins can reveal or cancel automated games early!',
         show_alert: true,
       });
     }
@@ -834,7 +991,7 @@ keynesComposer.callbackQuery(/^keynes_reveal_(.+)$/, async (ctx) => {
     }
   }
 
-  if (session.picks.size < 2) {
+  if (!session.picks || session.picks.size < 2) {
     return ctx.answerCallbackQuery({
       text: '⚠️ Need at least 2 participants to calculate results!',
       show_alert: true,
@@ -850,7 +1007,7 @@ keynesComposer.callbackQuery(/^keynes_reveal_(.+)$/, async (ctx) => {
  */
 keynesComposer.callbackQuery(/^keynes_cancel_(.+)$/, async (ctx) => {
   const gameId = ctx.match[1];
-  const session = games.get(gameId);
+  const session = await getOrLoadGameSession(gameId);
 
   if (!session) {
     return ctx.answerCallbackQuery({ text: '⚠️ Game not found or already closed.', show_alert: true });
@@ -861,13 +1018,13 @@ keynesComposer.callbackQuery(/^keynes_cancel_(.+)$/, async (ctx) => {
   }
 
   const isAutomated = session.isAutomated || session.hostUserId === 'SYSTEM' || !session.hostUserId;
-  const isHost = session.hostUserId && ctx.from.id === session.hostUserId;
+  const isHost = session.hostUserId && String(ctx.from.id) === String(session.hostUserId);
   const isAdmin = await isGroupAdmin(ctx.api, session.chatId, ctx.from.id);
 
   if (isAutomated) {
     if (!isAdmin) {
       return ctx.answerCallbackQuery({
-        text: '⚠️ For automated rounds, only group admins can reveal or cancel early! Or wait for the 10m timer.',
+        text: '⚠️ Only admins can reveal or cancel automated games early!',
         show_alert: true,
       });
     }
@@ -881,6 +1038,8 @@ keynesComposer.callbackQuery(/^keynes_cancel_(.+)$/, async (ctx) => {
   }
 
   session.status = 'cancelled';
+  await updateActiveKeynesGameStatus(gameId, 'cancelled');
+
   if (session.expireTimer) {
     clearTimeout(session.expireTimer);
     session.expireTimer = null;

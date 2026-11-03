@@ -3,7 +3,7 @@ import { Bot } from 'grammy';
 import { config } from './config.js';
 import { saveMessage, getChatHistory, clearChatHistory, trackActiveChat } from './db.js';
 import { generateResponse, botMetrics } from './llm.js';
-import { keynesComposer, dropHourlyGames } from './games/keynes.js';
+import { keynesComposer, dropHourlyGames, restoreActiveGamesOnStartup } from './games/keynes.js';
 
 if (!config.telegramToken || !config.groqApiKey) {
   console.error('Error: Missing TELEGRAM_BOT_TOKEN or GROQ_API_KEY in environment.');
@@ -562,6 +562,7 @@ http
 // Dynamic startup routine
 async function startBot() {
   await registerCommands();
+  await restoreActiveGamesOnStartup(bot.api);
 
   // Hourly Automated Game Drop Runner (runs every 60 minutes)
   setInterval(() => {
