@@ -960,88 +960,94 @@ bot.on('business_message', (ctx) => handleIncomingMessage(ctx, true));
  * 3. BotCommandScopeAllChatAdministrators: Show management & help commands to admins in groups.
  * 4. BotCommandScopeAllGroupChats: Show contest & help commands in groups.
  */
-async function registerCommands() {
-  const defaultCommands = [
-    { command: 'start', description: 'Overview and welcome intro' },
-    { command: 'daily', description: 'Claim 500 Bits daily reward (24h cooldown)' },
-    { command: 'help', description: 'Display command manual & support' },
-    { command: 'bits', description: 'Check your Bits balance or inspect others' },
-    { command: 'give', description: 'Transfer Bits to another player (/give 50)' },
-    { command: 'rich', description: 'Wealth ranking leaderboard (Group & World)' },
-    { command: 'johnmay', description: 'Start Contest or /duel <bet>' },
-    { command: 'duel', description: 'Start a Keynes bet arena (/duel <bits>)' },
-    { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
-    { command: 'quiz', description: 'Start a multi-round trivia quiz' },
-    { command: 'quizleaderboard', description: 'View the quiz arena leaderboard' },
-    { command: 'about', description: 'About Kael and developer credits' },
-    { command: 'status', description: 'System diagnostics & health' },
-    { command: 'mute', description: 'Pause auto-responses for 30m' },
-    { command: 'unmute', description: 'Resume auto-responses immediately' },
-    { command: 'toggle', description: 'Toggle 1-hour auto-response mute' },
-    { command: 'clear', description: 'Wipe chat memory' },
-  ];
+async function registerCommandsWithRetry(retries = 3) {
+  for (let i = 0; i < retries; i++) {
+    try {
+      const defaultCommands = [
+        { command: 'start', description: 'Overview and welcome intro' },
+        { command: 'daily', description: 'Claim 500 Bits daily reward (24h cooldown)' },
+        { command: 'help', description: 'Display command manual & support' },
+        { command: 'bits', description: 'Check your Bits balance or inspect others' },
+        { command: 'give', description: 'Transfer Bits to another player (/give 50)' },
+        { command: 'rich', description: 'Wealth ranking leaderboard (Group & World)' },
+        { command: 'johnmay', description: 'Start Contest or /duel <bet>' },
+        { command: 'duel', description: 'Start a Keynes bet arena (/duel <bits>)' },
+        { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
+        { command: 'quiz', description: 'Start a multi-round trivia quiz' },
+        { command: 'quizleaderboard', description: 'View the quiz arena leaderboard' },
+        { command: 'about', description: 'About Kael and developer credits' },
+        { command: 'status', description: 'System diagnostics & health' },
+        { command: 'mute', description: 'Pause auto-responses for 30m' },
+        { command: 'unmute', description: 'Resume auto-responses immediately' },
+        { command: 'toggle', description: 'Toggle 1-hour auto-response mute' },
+        { command: 'clear', description: 'Wipe chat memory' },
+      ];
 
-  const privateCommands = [
-    { command: 'start', description: 'Overview and welcome intro' },
-    { command: 'daily', description: 'Claim 500 Bits daily bonus (+500 ⌬)' },
-    { command: 'help', description: 'Display command manual & support' },
-    { command: 'bits', description: 'Check your Bits balance or inspect others' },
-    { command: 'give', description: 'Transfer Bits to another player (/give 50)' },
-    { command: 'rich', description: 'Wealth ranking leaderboard (Group & World)' },
-    { command: 'quiz', description: 'Start a multi-round trivia quiz' },
-    { command: 'quizleaderboard', description: 'View the quiz arena leaderboard' },
-    { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
-    { command: 'about', description: 'About Kael and developer credits' },
-    { command: 'status', description: 'System diagnostics & health' },
-    { command: 'clear', description: 'Wipe chat memory' },
-  ];
+      const privateCommands = [
+        { command: 'start', description: 'Overview and welcome intro' },
+        { command: 'daily', description: 'Claim 500 Bits daily bonus (+500 ⌬)' },
+        { command: 'help', description: 'Display command manual & support' },
+        { command: 'bits', description: 'Check your Bits balance or inspect others' },
+        { command: 'give', description: 'Transfer Bits to another player (/give 50)' },
+        { command: 'rich', description: 'Wealth ranking leaderboard (Group & World)' },
+        { command: 'quiz', description: 'Start a multi-round trivia quiz' },
+        { command: 'quizleaderboard', description: 'View the quiz arena leaderboard' },
+        { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
+        { command: 'about', description: 'About Kael and developer credits' },
+        { command: 'status', description: 'System diagnostics & health' },
+        { command: 'clear', description: 'Wipe chat memory' },
+      ];
 
-  const adminCommands = [
-    { command: 'help', description: 'Display command manual & support' },
-    { command: 'bits', description: 'Check your Bits balance or inspect others' },
-    { command: 'give', description: 'Transfer Bits to another player (/give 50)' },
-    { command: 'rich', description: 'Wealth ranking leaderboard (Group & World)' },
-    { command: 'johnmay', description: 'Start Contest or /duel <bet>' },
-    { command: 'duel', description: 'Start a Keynes bet arena (/duel <bits>)' },
-    { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
-    { command: 'quiz', description: 'Start a multi-round trivia quiz' },
-    { command: 'quizleaderboard', description: 'View the quiz arena leaderboard' },
-    { command: 'status', description: 'System diagnostics & health' },
-    { command: 'mute', description: 'Pause auto-responses for 30m' },
-    { command: 'unmute', description: 'Resume auto-responses immediately' },
-    { command: 'toggle', description: 'Toggle 1-hour auto-response mute' },
-    { command: 'clear', description: 'Wipe chat memory' },
-    { command: 'about', description: 'About Kael and developer credits' },
-  ];
+      const adminCommands = [
+        { command: 'help', description: 'Display command manual & support' },
+        { command: 'bits', description: 'Check your Bits balance or inspect others' },
+        { command: 'give', description: 'Transfer Bits to another player (/give 50)' },
+        { command: 'rich', description: 'Wealth ranking leaderboard (Group & World)' },
+        { command: 'johnmay', description: 'Start Contest or /duel <bet>' },
+        { command: 'duel', description: 'Start a Keynes bet arena (/duel <bits>)' },
+        { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
+        { command: 'quiz', description: 'Start a multi-round trivia quiz' },
+        { command: 'quizleaderboard', description: 'View the quiz arena leaderboard' },
+        { command: 'status', description: 'System diagnostics & health' },
+        { command: 'mute', description: 'Pause auto-responses for 30m' },
+        { command: 'unmute', description: 'Resume auto-responses immediately' },
+        { command: 'toggle', description: 'Toggle 1-hour auto-response mute' },
+        { command: 'clear', description: 'Wipe chat memory' },
+        { command: 'about', description: 'About Kael and developer credits' },
+      ];
 
-  const groupCommands = [
-    { command: 'help', description: 'Display command manual & support' },
-    { command: 'bits', description: 'Check your Bits balance or inspect others' },
-    { command: 'give', description: 'Transfer Bits to another player (/give 50)' },
-    { command: 'rich', description: 'Wealth ranking leaderboard (Group & World)' },
-    { command: 'johnmay', description: 'Start Contest or /duel <bet>' },
-    { command: 'duel', description: 'Start a Keynes bet arena (/duel <bits>)' },
-    { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
-    { command: 'quiz', description: 'Start a multi-round trivia quiz' },
-    { command: 'quizleaderboard', description: 'View the quiz arena leaderboard' },
-  ];
+      const groupCommands = [
+        { command: 'help', description: 'Display command manual & support' },
+        { command: 'bits', description: 'Check your Bits balance or inspect others' },
+        { command: 'give', description: 'Transfer Bits to another player (/give 50)' },
+        { command: 'rich', description: 'Wealth ranking leaderboard (Group & World)' },
+        { command: 'johnmay', description: 'Start Contest or /duel <bet>' },
+        { command: 'duel', description: 'Start a Keynes bet arena (/duel <bits>)' },
+        { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
+        { command: 'quiz', description: 'Start a multi-round trivia quiz' },
+        { command: 'quizleaderboard', description: 'View the quiz arena leaderboard' },
+      ];
 
-  try {
-    await bot.api.setMyCommands(defaultCommands, {
-      scope: { type: 'default' },
-    });
-    await bot.api.setMyCommands(privateCommands, {
-      scope: { type: 'all_private_chats' },
-    });
-    await bot.api.setMyCommands(adminCommands, {
-      scope: { type: 'all_chat_administrators' },
-    });
-    await bot.api.setMyCommands(groupCommands, {
-      scope: { type: 'all_group_chats' },
-    });
-    console.log('Telegram native command menus registered successfully.');
-  } catch (err) {
-    console.error('Failed to register Telegram bot commands:', err.message);
+      await bot.api.setMyCommands(defaultCommands, {
+        scope: { type: 'default' },
+      });
+      await bot.api.setMyCommands(privateCommands, {
+        scope: { type: 'all_private_chats' },
+      });
+      await bot.api.setMyCommands(adminCommands, {
+        scope: { type: 'all_chat_administrators' },
+      });
+      await bot.api.setMyCommands(groupCommands, {
+        scope: { type: 'all_group_chats' },
+      });
+      console.log('Telegram native command menus registered successfully.');
+      return;
+    } catch (err) {
+      console.warn(`[Warning] setMyCommands attempt ${i + 1} failed: ${err.message}`);
+      if (i < retries - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+    }
   }
 }
 
@@ -1056,9 +1062,9 @@ http
     console.log(`Keep-alive HTTP server listening on 0.0.0.0:${port}`);
   });
 
-// Dynamic startup routine
+// Dynamic startup routine with resilient 409 conflict and polling auto-recovery
 async function startBot() {
-  await registerCommands();
+  await registerCommandsWithRetry();
   await restoreActiveGamesOnStartup(bot.api);
 
   // Hourly Automated Game Drop Runner (runs every 60 minutes)
@@ -1074,11 +1080,32 @@ async function startBot() {
     console.error(`[Bot Catch] Error handling update ${ctx?.update?.update_id}:`, err.error || err);
   });
 
-  bot.start({
-    onStart: (botInfo) => {
-      console.log(`Kael (@${botInfo.username}) is up and running on Telegram...`);
-    },
-  });
+  while (true) {
+    try {
+      console.log('Starting Kael polling loop...');
+      await bot.start({
+        onStart: (botInfo) => {
+          console.log(`Kael (@${botInfo.username}) is up and running on Telegram...`);
+        },
+        drop_pending_updates: true, // Drops stale conflicting updates on boot/reboot
+      });
+      break; // Clean exit if stopped intentionally
+    } catch (err) {
+      const isConflict =
+        err?.error_code === 409 ||
+        err?.description?.includes('Conflict') ||
+        err?.message?.includes('409') ||
+        err?.message?.includes('Conflict');
+
+      if (isConflict) {
+        console.warn('[409 Conflict] Another instance is shutting down. Waiting 4 seconds before reconnecting...');
+        await new Promise((resolve) => setTimeout(resolve, 4000));
+      } else {
+        console.error('[Bot Fatal Error] Unexpected error in polling loop:', err);
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+      }
+    }
+  }
 }
 
 startBot().catch((err) => {
