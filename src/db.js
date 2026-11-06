@@ -119,6 +119,18 @@ await db.execute(`
   );
 `);
 
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS word_seek_stats (
+    user_id INTEGER NOT NULL,
+    chat_id INTEGER NOT NULL,
+    username TEXT,
+    full_name TEXT,
+    points INTEGER DEFAULT 0,
+    wins INTEGER DEFAULT 0,
+    PRIMARY KEY (user_id, chat_id)
+  );
+`);
+
 // Safe column migration for existing user_economy tables
 try {
   await db.execute('ALTER TABLE user_economy ADD COLUMN last_daily_claim DATETIME DEFAULT NULL;');
@@ -903,6 +915,73 @@ export async function getEconomyLeaderboard(limit = 10, chatId = null) {
     return [];
   }
 }
+
+// ----------------- Word Seek (Wordle) Stats Architecture -----------------
+
+/**
+ * Atomically record points and wins for a user in Word Seek.
+ */
+export async function recordWordSeekWin(userId, chatId, username, fullName, points) {
+  try {
+    const cleanUsername = username ? String(username).trim() : null;
+    const cleanFullName = fullName || 'Player';
+    const earnedPoints = Math.max(0, parseInt(points, 10) || 0);
+
+    await db.execute({
+      sql: `
+        INSERT INTO word_seek_stats (user_id, chat_id, username, full_name, points, wins)
+        VALUES (?, ?, ?, ?, ?, 1)
+        ON CONFLICT(user_id, chat_id) DO UPDATE SET
+          username = COALESCE(excluded.username, word_seek_stats.username),
+          full_name = excluded.full_name,
+          points = word_seek_stats.points + excluded.points,
+          wins = word_seek_stats.wins + 1
+      `,
+      args: [Number(userId), String(chatId), cleanUsername, cleanFullName, earnedPoints],
+    });
+  } catch (err) {
+    console.error('[WordSeek DB] Failed to record Word Seek win:', err.message);
+  }
+}
+
+/**
+ * Fetch top Word Seek leaderboard (Group or World).
+ */
+export async function getWordSeekLeaderboard(chatId, type = 'group') {
+  try {
+    if (type === 'group' && chatId && chatId !== 'global') {
+      const res = await db.execute({
+        sql: `
+          SELECT user_id, username, full_name, points, wins
+          FROM word_seek_stats
+          WHERE chat_id = ?
+          ORDER BY points DESC, wins DESC
+          LIMIT 10
+        `,
+        args: [String(chatId)],
+      });
+      return res.rows;
+    }
+
+    // World / Global leaderboard
+    const res = await db.execute(`
+      SELECT user_id,
+             MAX(username) as username,
+             MAX(full_name) as full_name,
+             SUM(points) as points,
+             SUM(wins) as wins
+      FROM word_seek_stats
+      GROUP BY user_id
+      ORDER BY points DESC, wins DESC
+      LIMIT 10
+    `);
+    return res.rows;
+  } catch (err) {
+    console.error('[WordSeek DB] Failed to fetch Word Seek leaderboard:', err.message);
+    return [];
+  }
+}
+
 
 
 
