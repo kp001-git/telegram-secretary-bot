@@ -91,6 +91,60 @@ const ACCOUNTANCY_FALLBACK_BANK = [
     correctIndex: 0,
     explanation: 'Under Straight Line Method (SLM), depreciation is charged at a fixed percentage on the original asset cost.',
   },
+  {
+    question: 'What is the Golden Rule of Accounting for Real Accounts?',
+    options: ['Debit what comes in, credit what goes out', 'Debit the receiver, credit the giver', 'Debit all expenses, credit all incomes', 'Debit capital, credit drawing'],
+    correctIndex: 0,
+    explanation: 'For Real Accounts: Debit what comes in, credit what goes out.',
+  },
+  {
+    question: 'What is the Golden Rule of Accounting for Nominal Accounts?',
+    options: ['Debit all expenses & losses, credit all incomes & gains', 'Debit the receiver, credit the giver', 'Debit what comes in, credit what goes out', 'Debit liabilities, credit assets'],
+    correctIndex: 0,
+    explanation: 'For Nominal Accounts: Debit all expenses & losses, credit all incomes & gains.',
+  },
+  {
+    question: 'Which of the following financial statements reflects financial position on a specific date?',
+    options: ['Balance Sheet', 'Profit and Loss Account', 'Trading Account', 'Trial Balance'],
+    correctIndex: 0,
+    explanation: 'A Balance Sheet provides a snapshot of assets, liabilities, and equity on a specific date.',
+  },
+  {
+    question: 'Goodwill of a business is classified as which type of asset?',
+    options: ['Intangible Real Asset', 'Tangible Fixed Asset', 'Current Asset', 'Fictitious Asset'],
+    correctIndex: 0,
+    explanation: 'Goodwill has no physical substance and is an intangible real asset.',
+  },
+  {
+    question: 'Which accounting concept assumes a business enterprise will continue operating indefinitely?',
+    options: ['Going Concern Concept', 'Money Measurement Concept', 'Accounting Period Concept', 'Matching Concept'],
+    correctIndex: 0,
+    explanation: 'The Going Concern concept assumes that the enterprise will continue indefinitely into the foreseeable future.',
+  },
+  {
+    question: 'What type of account is the Drawings Account of a sole proprietor?',
+    options: ['Personal Account', 'Real Account', 'Nominal Account', 'Valuation Account'],
+    correctIndex: 0,
+    explanation: 'Drawings represents withdrawals by the owner, making it a Personal Account.',
+  },
+  {
+    question: 'Which book of original entry is used to record credit purchases of merchandise?',
+    options: ['Purchases Book', 'Journal Proper', 'Cash Book', 'Sales Book'],
+    correctIndex: 0,
+    explanation: 'Credit purchases of goods for resale are recorded in the Purchases Book (Purchases Journal).',
+  },
+  {
+    question: 'Bank Reconciliation Statement (BRS) is prepared by:',
+    options: ['The Account Holder (Customer)', 'The Bank Manager', 'The Auditor', 'The Central Reserve Bank'],
+    correctIndex: 0,
+    explanation: 'BRS is prepared by the bank account holder to reconcile passbook and cashbook balances.',
+  },
+  {
+    question: 'A Trial Balance is prepared primarily to verify:',
+    options: ['Arithmetical accuracy of ledger postings', 'Exact business profit or loss', 'Market valuation of fixed assets', 'Total tax payable'],
+    correctIndex: 0,
+    explanation: 'Trial Balance checks the mathematical equality of debit and credit balances in ledger accounts.',
+  },
 ];
 const MEDICAL_BANK = [
   {
@@ -228,11 +282,13 @@ async function fetchQuestionsForCategory(categoryKey) {
   if (categoryKey === 'micro_immuno' || categoryKey === 'med') {
     try {
       const dbQuestions = await getRandomQuizQuestions('micro_immuno', 3);
+      console.log(`[Quiz] Fetched ${dbQuestions ? dbQuestions.length : 0} questions for category: micro_immuno`);
       if (dbQuestions && dbQuestions.length >= 3) {
         return dbQuestions;
       }
+      console.warn('[Quiz Warning] Less than 3 questions found in DB for category: micro_immuno. Falling back to backup.');
     } catch (dbErr) {
-      console.error('Failed to query micro_immuno questions from Turso:', dbErr.message);
+      console.error('[Quiz Error] Failed to query micro_immuno questions from Turso:', dbErr.message);
     }
     // Emergency fallback to curated medical bank if database query returns empty
     const pool = shuffle(MEDICAL_BANK);
@@ -243,13 +299,15 @@ async function fetchQuestionsForCategory(categoryKey) {
   if (categoryKey === 'accountancy') {
     try {
       const dbQuestions = await getRandomQuizQuestions('accountancy', 3);
+      console.log(`[Quiz] Fetched ${dbQuestions ? dbQuestions.length : 0} questions for category: accountancy`);
       if (dbQuestions && dbQuestions.length >= 3) {
         return dbQuestions;
       }
+      console.warn('[Quiz Warning] Less than 3 questions found in DB for category: accountancy. Falling back to backup.');
     } catch (dbErr) {
-      console.error('Failed to query accountancy questions from Turso:', dbErr.message);
+      console.error('[Quiz Error] Failed to query accountancy questions from Turso:', dbErr.message);
     }
-    // Emergency fallback to curated accountancy bank
+    // Emergency fallback to expanded curated accountancy bank
     return shuffle(ACCOUNTANCY_FALLBACK_BANK).slice(0, 3);
   }
 

@@ -180,6 +180,13 @@ async function ingestAccountancy() {
     }
 
     console.log(`🎉 Success! Successfully ingested ${insertedCount} Accountancy MCQs into Turso.`);
+    // 4. Verify count in database
+    const verifyRes = await db.execute({
+      sql: 'SELECT COUNT(id) as total FROM quiz_questions WHERE category = ?',
+      args: ['accountancy'],
+    });
+    const verifiedTotal = verifyRes.rows[0]?.total;
+    console.log(`🔍 [Verification] Confirmed ${verifiedTotal} Accountancy questions currently active in Turso database.`);
   } catch (err) {
     console.error('❌ Ingestion failed with error:', err);
     process.exit(1);
