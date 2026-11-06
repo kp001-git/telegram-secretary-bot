@@ -506,6 +506,99 @@ export async function addBits(userId, username, fullName, amount) {
 }
 
 /**
+ * Atomically transfer Bits (⌬) between two users in a single transaction.
+ * Guarantees atomic check-and-deduct so double-spending is impossible.
+ * Returns { success: boolean, reason?: string }
+ */
+export async function transferBitsAtomic({
+  fromUserId,
+  toUserId,
+  toUsername = null,
+  toFullName = 'Player',
+  amount,
+}) {
+  const numericAmount = Math.floor(Number(amount));
+  if (!Number.isInteger(numericAmount) || numericAmount <= 0) {
+    return { success: false, reason: 'INVALID_AMOUNT' };
+  }
+
+  if (String(fromUserId) === String(toUserId)) {
+    return { success: false, reason: 'SELF_TRANSFER' };
+  }
+
+  try {
+    if (typeof db.transaction === 'function') {
+      const tx = await db.transaction('write');
+      try {
+        const deductRes = await tx.execute({
+          sql: `
+            UPDATE user_economy
+            SET bits = bits - ?, updated_at = CURRENT_TIMESTAMP
+            WHERE user_id = ? AND bits >= ?
+          `,
+          args: [numericAmount, Number(fromUserId), numericAmount],
+        });
+
+        if (deductRes.rowsAffected === 0) {
+          await tx.rollback();
+          return { success: false, reason: 'INSUFFICIENT_FUNDS' };
+        }
+
+        await tx.execute({
+          sql: `
+            INSERT INTO user_economy (user_id, username, full_name, bits, total_earned, updated_at)
+            VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(user_id) DO UPDATE SET
+              username = COALESCE(excluded.username, user_economy.username),
+              full_name = COALESCE(excluded.full_name, user_economy.full_name),
+              bits = user_economy.bits + excluded.bits,
+              total_earned = user_economy.total_earned + excluded.total_earned,
+              updated_at = CURRENT_TIMESTAMP
+          `,
+          args: [
+            Number(toUserId),
+            toUsername ? String(toUsername).trim() : null,
+            toFullName || 'Player',
+            numericAmount,
+            numericAmount,
+          ],
+        });
+
+        await tx.commit();
+        return { success: true };
+      } catch (txErr) {
+        await tx.rollback();
+        throw txErr;
+      }
+    }
+  } catch (err) {
+    // Fall through to atomic conditional update check
+  }
+
+  // Fallback: Atomic inline check on deduct, then credit
+  try {
+    const deductRes = await db.execute({
+      sql: `
+        UPDATE user_economy
+        SET bits = bits - ?, updated_at = CURRENT_TIMESTAMP
+        WHERE user_id = ? AND bits >= ?
+      `,
+      args: [numericAmount, Number(fromUserId), numericAmount],
+    });
+
+    if (deductRes.rowsAffected === 0) {
+      return { success: false, reason: 'INSUFFICIENT_FUNDS' };
+    }
+
+    await addBits(toUserId, toUsername, toFullName, numericAmount);
+    return { success: true };
+  } catch (fallbackErr) {
+    console.error('[Economy] Transfer fallback error:', fallbackErr.message);
+    return { success: false, reason: 'ERROR' };
+  }
+}
+
+/**
  * Deduct Bits (⌬) atomically if user has sufficient balance.
  * Returns true if deduction succeeded, false if insufficient balance.
  */

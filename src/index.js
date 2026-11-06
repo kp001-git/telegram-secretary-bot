@@ -11,6 +11,7 @@ import {
   deductBits,
   addBits,
   findUserEconomy,
+  transferBitsAtomic,
 } from './db.js';
 import { generateResponse, botMetrics } from './llm.js';
 import { keynesComposer, dropHourlyGames, restoreActiveGamesOnStartup } from './games/keynes.js';
@@ -424,9 +425,9 @@ async function executeGive(ctx) {
     return;
   }
 
-  // Validate amount
-  if (isNaN(amount) || amount <= 0) {
-    await sendReply(ctx, '⚠️ Please provide a valid positive amount of Bits to give. (e.g. <code>/give 50</code>)', { parse_mode: 'HTML' });
+  // Validate amount strictly
+  if (isNaN(amount) || !Number.isInteger(amount) || amount <= 0) {
+    await sendReply(ctx, '⚠️ Please provide a valid positive integer amount of Bits to give. (e.g. <code>/give 50</code>)', { parse_mode: 'HTML' });
     return;
   }
 
@@ -436,26 +437,28 @@ async function executeGive(ctx) {
     return;
   }
 
-  // Check sender balance
-  const senderEco = await getUserEconomy(senderId);
-  if (senderEco.bits < amount) {
-    await sendReply(
-      ctx,
-      `⚠️ <b>Insufficient Bits!</b>\nYou have <b>${senderEco.bits} ⌬</b>, but tried to send <b>${amount} ⌬</b>.`,
-      { parse_mode: 'HTML' }
-    );
+  // Execute atomic transfer (deduct with inline balance guard + credit)
+  const result = await transferBitsAtomic({
+    fromUserId: senderId,
+    toUserId: targetUserId,
+    toUsername: targetUsername,
+    toFullName: targetName,
+    amount,
+  });
+
+  if (!result.success) {
+    if (result.reason === 'INSUFFICIENT_FUNDS') {
+      const senderEco = await getUserEconomy(senderId);
+      await sendReply(
+        ctx,
+        `⚠️ <b>Insufficient Bits!</b>\nYou have <b>${senderEco.bits} ⌬</b>, but tried to send <b>${amount} ⌬</b>.`,
+        { parse_mode: 'HTML' }
+      );
+    } else {
+      await sendReply(ctx, '⚠️ Transfer failed: Could not complete transaction. Please try again.', { parse_mode: 'HTML' });
+    }
     return;
   }
-
-  // Deduct from sender
-  const deducted = await deductBits(senderId, amount);
-  if (!deducted) {
-    await sendReply(ctx, '⚠️ Transfer failed: Could not deduct Bits from your account.', { parse_mode: 'HTML' });
-    return;
-  }
-
-  // Credit to recipient
-  await addBits(targetUserId, targetUsername, targetName, amount);
 
   const senderName = [ctx.from.first_name, ctx.from.last_name].filter(Boolean).join(' ') || ctx.from.first_name || 'Player';
 

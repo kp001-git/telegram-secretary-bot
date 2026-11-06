@@ -959,8 +959,8 @@ keynesComposer.command(['johnmay', 'duel', 'bet'], async (ctx) => {
     if (candidate.toLowerCase() === 'bet' && parts.length > 2) {
       candidate = parts[2];
     }
-    const parsed = parseInt(candidate, 10);
-    if (!isNaN(parsed) && parsed > 0) {
+    const parsed = Number(candidate);
+    if (Number.isInteger(parsed) && parsed > 0) {
       betAmount = parsed;
     }
   }
@@ -980,6 +980,16 @@ keynesComposer.command(['johnmay', 'duel', 'bet'], async (ctx) => {
         return;
       }
     }
+  } else if (text.startsWith('/duel') || text.startsWith('/bet')) {
+    // If user typed /duel or /bet without a valid positive amount
+    await ctx.reply(
+      '✦ <b>KEYNES DUEL ARENA</b>\n<blockquote>⚔️ Please specify a valid integer bet amount!\nExample: <code>/duel 50</code> or <code>/bet 100</code></blockquote>',
+      {
+        reply_parameters: { message_id: ctx.message.message_id },
+        parse_mode: 'HTML',
+      }
+    );
+    return;
   }
 
   await createGameSession(ctx.api, {
