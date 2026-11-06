@@ -447,41 +447,48 @@ export async function getQuizLeaderboard(limit = 10, chatId = null) {
 }
 
 /**
- * Fetch random quiz questions from Turso by category.
+ * Fetch random quiz questions from Turso by category with direct limit interpolation
+ * and optional exclusion of recently played question IDs.
  */
-export async function getRandomQuizQuestions(category, limit = 3) {
+export async function getRandomQuizQuestions(category, limit = 3, excludeIds = []) {
   try {
-    const res = await db.execute({
-      sql: `
-        SELECT question, options_json, correct_index, explanation
-        FROM quiz_questions
-        WHERE category = ?
-        ORDER BY RANDOM()
-        LIMIT ?
-      `,
-      args: [String(category), Number(limit)],
-    });
+    const cleanCategory = String(category).trim().toLowerCase();
+    const safeLimit = Math.max(1, Math.min(10, parseInt(limit, 10) || 3));
+
+    let sql = `SELECT id, category, question, options_json, correct_index, explanation 
+               FROM quiz_questions 
+               WHERE LOWER(TRIM(category)) = ?`;
+    const args = [cleanCategory];
+
+    if (Array.isArray(excludeIds) && excludeIds.length > 0) {
+      const validIds = excludeIds.map((id) => Number(id)).filter((id) => !isNaN(id));
+      if (validIds.length > 0) {
+        const placeholders = validIds.map(() => '?').join(',');
+        sql += ` AND id NOT IN (${placeholders})`;
+        args.push(...validIds);
+      }
+    }
+
+    // Direct interpolation of the sanitized integer limit:
+    sql += ` ORDER BY RANDOM() LIMIT ${safeLimit};`;
+
+    const res = await db.execute({ sql, args });
 
     if (!res.rows || res.rows.length === 0) {
+      console.warn(`[DB Quiz] 0 rows for category '${cleanCategory}' with excluded IDs count: ${excludeIds.length}`);
       return [];
     }
 
-    return res.rows.map((r) => {
-      let options = [];
-      try {
-        options = JSON.parse(r.options_json);
-      } catch {
-        options = [];
-      }
-      return {
-        question: r.question,
-        options,
-        correctIndex: Number(r.correct_index),
-        explanation: r.explanation || '',
-      };
-    });
+    return res.rows.map((row) => ({
+      id: Number(row.id),
+      category: String(row.category),
+      question: String(row.question).trim(),
+      options: typeof row.options_json === 'string' ? JSON.parse(row.options_json) : row.options_json,
+      correctIndex: Number(row.correct_index),
+      explanation: row.explanation ? String(row.explanation).trim() : '',
+    }));
   } catch (err) {
-    console.error(`Failed to fetch questions for category ${category}:`, err.message);
+    console.error(`[DB Quiz Error] Error querying category '${category}':`, err.message);
     return [];
   }
 }

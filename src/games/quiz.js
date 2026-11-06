@@ -334,37 +334,76 @@ function getFlagQuestion() {
 /**
  * Fetch 3 questions from Open Trivia Database API (or fall back to curated pools).
  */
-async function fetchQuestionsForCategory(categoryKey) {
+async function fetchQuestionsForCategory(categoryKey, chatId = null) {
+  // Retrieve recent question IDs for this chat
+  const recentIdSet = chatId ? chatRecentQuestionIds.get(String(chatId)) || new Set() : new Set();
+  let recentIds = Array.from(recentIdSet);
+
+  // Helper to record question IDs and cap at 60
+  const rememberQuestionIds = (qs) => {
+    if (!chatId || !Array.isArray(qs)) return;
+    const currentSet = chatRecentQuestionIds.get(String(chatId)) || new Set();
+    for (const q of qs) {
+      if (q && q.id) {
+        currentSet.add(Number(q.id));
+      }
+    }
+    // Limit to 60 most recent IDs
+    if (currentSet.size > 60) {
+      const arr = Array.from(currentSet);
+      chatRecentQuestionIds.set(String(chatId), new Set(arr.slice(arr.length - 60)));
+    } else {
+      chatRecentQuestionIds.set(String(chatId), currentSet);
+    }
+  };
+
   // 1. Sastry Microbiology & Immunology (Turso DB Question Bank)
   if (categoryKey === 'micro_immuno' || categoryKey === 'med') {
     try {
-      const dbQuestions = await getRandomQuizQuestions('micro_immuno', 3);
-      console.log(`[Quiz] Fetched ${dbQuestions ? dbQuestions.length : 0} questions for category: micro_immuno`);
+      let dbQuestions = await getRandomQuizQuestions('micro_immuno', 3, recentIds);
+      console.log(`[Quiz] Fetched ${dbQuestions ? dbQuestions.length : 0} questions for category: micro_immuno (Excluded: ${recentIds.length})`);
+
+      // If pool exhausted with exclusions, reset cache and query again
+      if ((!dbQuestions || dbQuestions.length < 3) && recentIds.length > 0) {
+        console.log('[Quiz] Resetting recent question exclusions for micro_immuno...');
+        chatRecentQuestionIds.delete(String(chatId));
+        dbQuestions = await getRandomQuizQuestions('micro_immuno', 3, []);
+      }
+
       if (dbQuestions && dbQuestions.length >= 3) {
+        rememberQuestionIds(dbQuestions);
         return dbQuestions;
       }
       console.warn('[Quiz Warning] Less than 3 questions found in DB for category: micro_immuno. Falling back to backup.');
     } catch (dbErr) {
       console.error('[Quiz Error] Failed to query micro_immuno questions from Turso:', dbErr.message);
     }
-    // Emergency fallback to curated medical bank if database query returns empty
-    const pool = shuffle(MEDICAL_BANK);
-    return pool.slice(0, 3);
+    // Emergency fallback to curated medical bank
+    return shuffle(MEDICAL_BANK).slice(0, 3);
   }
 
   // 2. Accountancy & Finance (Turso DB Question Bank)
   if (categoryKey === 'accountancy') {
     try {
-      const dbQuestions = await getRandomQuizQuestions('accountancy', 3);
-      console.log(`[Quiz] Fetched ${dbQuestions ? dbQuestions.length : 0} questions for category: accountancy`);
+      let dbQuestions = await getRandomQuizQuestions('accountancy', 3, recentIds);
+      console.log(`[Quiz] Fetched ${dbQuestions ? dbQuestions.length : 0} questions for category: accountancy (Excluded: ${recentIds.length})`);
+
+      // If pool exhausted with exclusions, reset cache and query again
+      if ((!dbQuestions || dbQuestions.length < 3) && recentIds.length > 0) {
+        console.log('[Quiz] Resetting recent question exclusions for accountancy...');
+        chatRecentQuestionIds.delete(String(chatId));
+        dbQuestions = await getRandomQuizQuestions('accountancy', 3, []);
+      }
+
       if (dbQuestions && dbQuestions.length >= 3) {
+        rememberQuestionIds(dbQuestions);
         return dbQuestions;
       }
       console.warn('[Quiz Warning] Less than 3 questions found in DB for category: accountancy. Falling back to backup.');
     } catch (dbErr) {
       console.error('[Quiz Error] Failed to query accountancy questions from Turso:', dbErr.message);
     }
-    // Emergency fallback to expanded curated accountancy bank
+    // Emergency fallback to expanded curated accountancy bank with shuffle
     return shuffle(ACCOUNTANCY_FALLBACK_BANK).slice(0, 3);
   }
 
@@ -441,6 +480,8 @@ async function fetchQuestionsForCategory(categoryKey) {
 export const activeQuizGames = new Map();
 // pollToGameMap: pollId -> { gameId, roundIndex, correctIndex, chatId }
 export const pollToGameMap = new Map();
+// chatRecentQuestionIds: chatId -> Set<number>
+export const chatRecentQuestionIds = new Map();
 
 const CATEGORY_NAMES = {
   micro_immuno: '🧫 Microbiology & Immunology',
@@ -829,8 +870,8 @@ quizComposer.callbackQuery(/^quiz_cat:([a-z_]+):(.+)$/, async (ctx) => {
     );
   } catch (err) { }
 
-  // Fetch 3 questions
-  game.questions = await fetchQuestionsForCategory(categoryKey);
+  // Fetch 3 questions (passing chatId for recent question memory)
+  game.questions = await fetchQuestionsForCategory(categoryKey, game.chatId);
 
   // Short pause before Round 1
   setTimeout(() => {
