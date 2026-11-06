@@ -227,10 +227,10 @@ function userLink(userId, name) {
 
 /**
  * Standard Wordle Letter Feedback Evaluation.
- * Neon Color Scheme:
- * 🟢 Correct letter & spot
- * 🔷 Correct letter, wrong spot (Cyan / Neon Blue)
- * ⬛ Not in word (Deep Gray / Slate)
+ * Uniform Square Feedback Scheme:
+ * 🟩 Correct letter & spot (Green Square)
+ * 🟦 Correct letter, wrong spot (Blue Square)
+ * ⬛ Not in word (Black Large Square)
  */
 export function evaluateWordleGuess(guessWord, targetWord) {
   const guess = guessWord.toUpperCase();
@@ -243,7 +243,7 @@ export function evaluateWordleGuess(guessWord, targetWord) {
   // 1. First pass: count frequencies of non-exact matches in target
   for (let i = 0; i < len; i++) {
     if (guess[i] === target[i]) {
-      result[i] = '🟢';
+      result[i] = '🟩';
     } else {
       const char = target[i];
       targetLetterCounts[char] = (targetLetterCounts[char] || 0) + 1;
@@ -252,16 +252,16 @@ export function evaluateWordleGuess(guessWord, targetWord) {
 
   // 2. Second pass: mark misplaced letters without exceeding target count
   for (let i = 0; i < len; i++) {
-    if (result[i] !== '🟢') {
+    if (result[i] !== '🟩') {
       const char = guess[i];
       if (targetLetterCounts[char] && targetLetterCounts[char] > 0) {
-        result[i] = '🔷';
+        result[i] = '🟦';
         targetLetterCounts[char]--;
       }
     }
   }
 
-  return result.join('');
+  return result.join(' ');
 }
 
 /**
@@ -282,7 +282,7 @@ function renderWordSeekCard(session) {
     '<b>Recent Guesses:</b>',
     historyLines,
     '',
-    '🟢 Correct Spot  🔷 Wrong Spot  ⬛ Not In Word',
+    '🟩 Correct Spot  🟦 Wrong Spot  ⬛ Not In Word',
     '</blockquote>',
     '',
     DEV_FOOTER,
