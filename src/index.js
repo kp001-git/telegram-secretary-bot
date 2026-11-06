@@ -12,6 +12,7 @@ import {
   addBits,
   findUserEconomy,
   transferBitsAtomic,
+  claimDailyReward,
 } from './db.js';
 import { generateResponse, botMetrics } from './llm.js';
 import { keynesComposer, dropHourlyGames, restoreActiveGamesOnStartup } from './games/keynes.js';
@@ -556,11 +557,37 @@ bot.use(quizComposer);
 
 // Register Telegram command listeners
 bot.command('start', executeStart);
+bot.command('daily', executeDaily);
 bot.command('about', executeAbout);
 bot.command('help', executeHelp);
 bot.command(['bits', 'balance'], executeBits);
 bot.command('give', executeGive);
 bot.command(['rich', 'topbits'], executeRich);
+
+// Callback query listener for force-join check button
+bot.callbackQuery('check_force_join', async (ctx) => {
+  const userId = ctx.from?.id;
+  const isMember = await checkChannelMembership(ctx.api, userId);
+
+  if (isMember) {
+    await ctx.answerCallbackQuery({ text: '✅ Verified! You can now use Kael in DMs.', show_alert: true });
+    try {
+      await ctx.editMessageText(
+        '<blockquote>✅ <b>MEMBERSHIP VERIFIED</b>\nWelcome to Kael! You now have full access to personal assistant features and daily rewards in DMs.</blockquote>',
+        {
+          parse_mode: 'HTML',
+          link_preview_options: { is_disabled: true },
+          disable_web_page_preview: true,
+        }
+      );
+    } catch {}
+  } else {
+    await ctx.answerCallbackQuery({
+      text: '⚠️ You have not joined @souldumpp yet! Please join the channel first.',
+      show_alert: true,
+    });
+  }
+});
 
 // Callback query listener for Economy Leaderboard view toggle
 bot.callbackQuery(/^bits_lb:(group|world):(.+)$/, async (ctx) => {
@@ -584,6 +611,135 @@ bot.callbackQuery(/^bits_lb:(group|world):(.+)$/, async (ctx) => {
     }
   }
 });
+
+// ----------------- Force-Join Channel Verification Gatekeeper -----------------
+const FORCE_JOIN_CHANNEL = '@souldumpp';
+const FORCE_JOIN_LINK = 'https://t.me/souldumpp';
+
+/**
+ * Verify whether a user is an active member or admin of the required channel.
+ * Fails open (allows execution) if the bot lacks admin rights to inspect members.
+ */
+async function checkChannelMembership(api, userId) {
+  if (!userId) return true;
+  try {
+    const member = await api.getChatMember(FORCE_JOIN_CHANNEL, userId);
+    const validStatuses = ['creator', 'administrator', 'member', 'restricted'];
+    if (validStatuses.includes(member.status)) {
+      if (member.status === 'restricted' && member.is_member === false) {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  } catch (err) {
+    // If bot is not admin in the channel or chat is not found, log warning and fail open
+    console.warn(`[ForceJoin] Warning: Could not verify membership in ${FORCE_JOIN_CHANNEL} (${err.message}). Allowing pass.`);
+    return true;
+  }
+}
+
+/**
+ * Build the access required card and inline keyboard for unjoined DM users.
+ */
+function buildForceJoinGate() {
+  const text = [
+    '<blockquote>',
+    '🔒 <b>ACCESS REQUIRED</b>',
+    'You need to join our updates channel before accessing Kael\'s personal assistant and bonus rewards in DMs.',
+    '</blockquote>',
+  ].join('\n');
+
+  const keyboard = new InlineKeyboard()
+    .url('📢 Join @souldumpp', FORCE_JOIN_LINK)
+    .row()
+    .text('🔄 Check Membership', 'check_force_join');
+
+  return { text, keyboard };
+}
+
+// ----------------- Daily Bonus Command (/daily) -----------------
+
+async function executeDaily(ctx) {
+  const isPrivate = ctx.chat?.type === 'private';
+  const userId = ctx.from?.id;
+
+  if (!userId) return;
+
+  // 1. DM Enforcement
+  if (!isPrivate) {
+    const botUser = ctx.me?.username || 'Kaelg_Bot';
+    const deepLink = `https://t.me/${botUser}?start=daily`;
+    const dmKeyboard = new InlineKeyboard().url('🪙 Claim Daily Bonus', deepLink);
+
+    await sendReply(
+      ctx,
+      '✦ <b>DAILY BONUS</b>\n<blockquote>Daily bonus can only be claimed in Kael\'s DMs. Tap below to claim!</blockquote>',
+      {
+        reply_markup: dmKeyboard,
+        parse_mode: 'HTML',
+        link_preview_options: { is_disabled: true },
+        disable_web_page_preview: true,
+      }
+    );
+    return;
+  }
+
+  // 2. Force-Join Channel Verification
+  const isMember = await checkChannelMembership(ctx.api, userId);
+  if (!isMember) {
+    const { text, keyboard } = buildForceJoinGate();
+    await sendReply(ctx, text, {
+      reply_markup: keyboard,
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      disable_web_page_preview: true,
+    });
+    return;
+  }
+
+  // 3. Process Daily Reward via DB
+  const username = ctx.from?.username || '';
+  const fullName = [ctx.from?.first_name, ctx.from?.last_name].filter(Boolean).join(' ') || ctx.from?.first_name || 'Player';
+
+  const result = await claimDailyReward(userId, username, fullName);
+
+  if (result.success) {
+    const successCard = [
+      '<blockquote>',
+      '🪙 <b>DAILY BONUS CLAIMED</b>',
+      'Awarded: <b>+500 ⌬ Bits</b>',
+      `New Balance: <b>${result.newBalance} ⌬ Bits</b>`,
+      '',
+      'Come back in 24 hours to claim your next bonus!',
+      '</blockquote>',
+      '',
+      'dev: <a href="https://t.me/souldumpp">Soul</a>',
+    ].join('\n');
+
+    await sendReply(ctx, successCard, {
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      disable_web_page_preview: true,
+    });
+  } else {
+    const cooldownCard = [
+      '<blockquote>',
+      '⏳ <b>BONUS ALREADY CLAIMED</b>',
+      'You have already claimed today\'s daily reward.',
+      `Next claim available in: <b>${result.remainingHours}h ${result.remainingMinutes}m</b>`,
+      '</blockquote>',
+      '',
+      'dev: <a href="https://t.me/souldumpp">Soul</a>',
+    ].join('\n');
+
+    await sendReply(ctx, cooldownCard, {
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      disable_web_page_preview: true,
+    });
+  }
+}
 
 bot.command('status', createAdminCommandHandler(executeStatus));
 bot.command('mute', createAdminCommandHandler(executeMute));
@@ -714,6 +870,24 @@ async function handleIncomingMessage(ctx, isBusiness = false) {
     return;
   }
 
+  // In direct messages (DMs), enforce channel force-join check for incoming AI conversation
+  if (!isGroup && !isBusiness) {
+    const userId = message.from?.id;
+    if (userId) {
+      const isMember = await checkChannelMembership(ctx.api, userId);
+      if (!isMember) {
+        const { text: gateText, keyboard: gateKb } = buildForceJoinGate();
+        await sendReply(ctx, gateText, {
+          reply_markup: gateKb,
+          parse_mode: 'HTML',
+          link_preview_options: { is_disabled: true },
+          disable_web_page_preview: true,
+        });
+        return;
+      }
+    }
+  }
+
   // Check if chat is currently muted
   if (isChatMuted(chatId)) return;
 
@@ -789,6 +963,7 @@ bot.on('business_message', (ctx) => handleIncomingMessage(ctx, true));
 async function registerCommands() {
   const defaultCommands = [
     { command: 'start', description: 'Overview and welcome intro' },
+    { command: 'daily', description: 'Claim 500 Bits daily reward (24h cooldown)' },
     { command: 'help', description: 'Display command manual & support' },
     { command: 'bits', description: 'Check your Bits balance or inspect others' },
     { command: 'give', description: 'Transfer Bits to another player (/give 50)' },
@@ -806,7 +981,20 @@ async function registerCommands() {
     { command: 'clear', description: 'Wipe chat memory' },
   ];
 
-  const privateCommands = [...defaultCommands];
+  const privateCommands = [
+    { command: 'start', description: 'Overview and welcome intro' },
+    { command: 'daily', description: 'Claim 500 Bits daily bonus (+500 ⌬)' },
+    { command: 'help', description: 'Display command manual & support' },
+    { command: 'bits', description: 'Check your Bits balance or inspect others' },
+    { command: 'give', description: 'Transfer Bits to another player (/give 50)' },
+    { command: 'rich', description: 'Wealth ranking leaderboard (Group & World)' },
+    { command: 'quiz', description: 'Start a multi-round trivia quiz' },
+    { command: 'quizleaderboard', description: 'View the quiz arena leaderboard' },
+    { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
+    { command: 'about', description: 'About Kael and developer credits' },
+    { command: 'status', description: 'System diagnostics & health' },
+    { command: 'clear', description: 'Wipe chat memory' },
+  ];
 
   const adminCommands = [
     { command: 'help', description: 'Display command manual & support' },

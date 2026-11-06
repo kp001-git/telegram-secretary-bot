@@ -114,9 +114,17 @@ await db.execute(`
     full_name TEXT,
     bits INTEGER DEFAULT 0,
     total_earned INTEGER DEFAULT 0,
+    last_daily_claim DATETIME DEFAULT NULL,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
 `);
+
+// Safe column migration for existing user_economy tables
+try {
+  await db.execute('ALTER TABLE user_economy ADD COLUMN last_daily_claim DATETIME DEFAULT NULL;');
+} catch (err) {
+  // Ignored if column already exists
+}
 
 export async function saveMessage(chatId, role, content) {
   try {
@@ -553,6 +561,85 @@ export async function addBits(userId, username, fullName, amount) {
     });
   } catch (err) {
     console.error(`[Economy] Failed to add Bits for user ${userId}:`, err.message);
+  }
+}
+
+/**
+ * Claim 24-hour daily reward of 500 Bits (⌬) atomically.
+ * Returns:
+ *   { success: true, newBalance: number, bitsAwarded: 500 }
+ *   or { success: false, remainingHours: number, remainingMinutes: number }
+ */
+export async function claimDailyReward(userId, username = null, fullName = 'Player') {
+  const numericUserId = Number(userId);
+  const safeUsername = username ? String(username).trim() : null;
+  const safeFullName = fullName || 'Player';
+
+  try {
+    // 1. Fetch current claim status
+    const res = await db.execute({
+      sql: 'SELECT bits, total_earned, last_daily_claim FROM user_economy WHERE user_id = ?',
+      args: [numericUserId],
+    });
+
+    const now = Date.now();
+    const COOLDOWN_MS = 24 * 60 * 60 * 1000; // 24 hours
+
+    if (res.rows.length > 0) {
+      const row = res.rows[0];
+      const lastClaimStr = row.last_daily_claim;
+
+      if (lastClaimStr) {
+        // Parse UTC timestamp from SQLite
+        const lastClaimTime = new Date(lastClaimStr.includes('Z') ? lastClaimStr : lastClaimStr + 'Z').getTime();
+        const elapsed = now - lastClaimTime;
+
+        if (elapsed < COOLDOWN_MS) {
+          const remainingMs = COOLDOWN_MS - elapsed;
+          const remainingHours = Math.floor(remainingMs / (1000 * 60 * 60));
+          const remainingMinutes = Math.floor((remainingMs % (1000 * 60 * 60)) / (1000 * 60));
+          return {
+            success: false,
+            remainingHours,
+            remainingMinutes,
+          };
+        }
+      }
+    }
+
+    // 2. User is eligible (first time or >= 24h passed) - update balance and last_daily_claim
+    const updateRes = await db.execute({
+      sql: `
+        INSERT INTO user_economy (user_id, username, full_name, bits, total_earned, last_daily_claim, updated_at)
+        VALUES (?, ?, ?, 500, 500, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        ON CONFLICT(user_id) DO UPDATE SET
+          bits = user_economy.bits + 500,
+          total_earned = user_economy.total_earned + 500,
+          last_daily_claim = CURRENT_TIMESTAMP,
+          username = COALESCE(excluded.username, user_economy.username),
+          full_name = COALESCE(excluded.full_name, user_economy.full_name),
+          updated_at = CURRENT_TIMESTAMP
+        RETURNING bits;
+      `,
+      args: [numericUserId, safeUsername, safeFullName],
+    });
+
+    const newBalance = updateRes.rows?.[0]?.bits !== undefined
+      ? Number(updateRes.rows[0].bits)
+      : (await getUserEconomy(numericUserId)).bits;
+
+    return {
+      success: true,
+      newBalance,
+      bitsAwarded: 500,
+    };
+  } catch (err) {
+    console.error(`[Economy] Failed to claim daily reward for user ${userId}:`, err.message);
+    return {
+      success: false,
+      remainingHours: 24,
+      remainingMinutes: 0,
+    };
   }
 }
 
