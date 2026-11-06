@@ -1076,9 +1076,21 @@ keynesComposer.command('start', async (ctx, next) => {
     const gameId = match.slice('keynes_'.length).trim();
     const session = await getOrLoadGameSession(gameId);
 
-    const maxAge = session.isAutomated ? 60 * 60 * 1000 : 10 * 60 * 1000;
+    if (!session) {
+      await ctx.reply(
+        '✦ <b>KEYNES</b>\n<blockquote>⚠️ <b>This game session has expired or is no longer active.</b>\nLook out for the next hourly drop or start a new game with /johnmay!</blockquote>',
+        {
+          parse_mode: 'HTML',
+          link_preview_options: { is_disabled: true },
+          disable_web_page_preview: true,
+        }
+      );
+      return;
+    }
+
+    const isHourly = Boolean(session.isAutomated || session.isHourly);
+    const maxAge = isHourly ? 60 * 60 * 1000 : 10 * 60 * 1000;
     if (
-      !session ||
       session.status !== 'open' ||
       Date.now() - session.createdAt > maxAge
     ) {

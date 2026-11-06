@@ -1068,6 +1068,12 @@ async function startBot() {
     });
   }, 60 * 60 * 1000);
 
+  // Global error boundary to prevent unhandled rejections from crashing Kael
+  bot.catch((err) => {
+    const ctx = err.ctx;
+    console.error(`[Bot Catch] Error handling update ${ctx?.update?.update_id}:`, err.error || err);
+  });
+
   bot.start({
     onStart: (botInfo) => {
       console.log(`Kael (@${botInfo.username}) is up and running on Telegram...`);
