@@ -395,6 +395,7 @@ export async function getOrLoadGameSession(gameId) {
     hostUserId: dbGame.hostUserId,
     hostName: dbGame.hostName,
     isAutomated: dbGame.isAutomated,
+    isHourly: Boolean(dbGame.isAutomated),
     betAmount: Number(dbGame.betAmount || 0),
     createdAt: dbGame.createdAt,
     status: dbGame.status,
@@ -435,10 +436,8 @@ export async function finalizeGameSession(session, api) {
     session.picks = picksFromDb;
   }
 
-  // Check participation:
-  // For automated hourly drops, 1 participant is enough to yield a result.
-  // If 0 participants (or < 1 for manual):
-  const minRequired = session.isAutomated ? 1 : 2;
+  const isHourly = Boolean(session.isAutomated || session.isHourly);
+  const minRequired = isHourly ? 1 : 2;
   const currentCount = session.picks ? session.picks.size : 0;
 
   if (currentCount < minRequired) {
@@ -451,21 +450,20 @@ export async function finalizeGameSession(session, api) {
       }
     }
 
-    // If nobody participated (0 picks) and it's an automated drop, delete message to prevent clutter
-    if (currentCount === 0 && session.isAutomated && session.messageId) {
+    // If nobody participated (0 picks) and it's an hourly / automated drop, silently delete message to prevent clutter
+    if (currentCount === 0 && isHourly && session.messageId) {
       try {
         await api.deleteMessage(session.chatId, session.messageId);
-        return;
       } catch (delErr) {
-        // Fall back to editing if deletion is not permitted
         console.error('Failed to delete empty automated Keynes game message:', delErr.message);
       }
+      return;
     }
 
+    // Manual game with < 2 players (or non-deleted hourly)
     const expiredCard = [
       '✦ <b>KEYNES</b>',
-      '<blockquote>⌛ <b>Time\'s up!</b>',
-      'Nobody (or not enough players) joined this round, so the game expired without scoring.</blockquote>',
+      '<blockquote>⏳ <b>Game cancelled:</b> Not enough players joined.</blockquote>',
       '',
       DEV_FOOTER,
     ].join('\n');
@@ -479,6 +477,58 @@ export async function finalizeGameSession(session, api) {
     } catch (err) {
       if (!err.message?.includes('message is not modified')) {
         console.error('Failed to update expired Keynes message:', err.message);
+      }
+    }
+    return;
+  }
+
+  // Handle single-player Hourly Drop scoring
+  if (isHourly && currentCount === 1) {
+    const picksArray = Array.from(session.picks.values());
+    const soloWinner = picksArray[0];
+    const targetValue = Math.round(soloWinner.pick * (2 / 3)); // Target is 2/3 of their guess
+
+    const winnerSet = new Set([soloWinner.userId]);
+    try {
+      await recordGameResults(session.chatId, picksArray, winnerSet);
+    } catch (dbErr) {
+      console.error('Error saving solo Keynes game stats to SQLite:', dbErr.message);
+    }
+
+    // Award Bits (+50 ⌬ or duel pot if any)
+    const rewardBits = session.betAmount > 0 ? session.betAmount : 50;
+    await addBits(soloWinner.userId, soloWinner.username, soloWinner.fullName || soloWinner.name, rewardBits).catch((e) =>
+      console.error('Failed to credit solo winner bits in Keynes:', e.message)
+    );
+
+    const soloWinnerName = userLink(soloWinner.userId, soloWinner.fullName || soloWinner.name);
+    const soloCard = [
+      '✦ <b>KEYNESIAN DROP RESULTS</b> ✦',
+      '<blockquote>' +
+        `Target (⅔ of avg): <b>${targetValue}</b>\n\n` +
+        `🥇 <b>${soloWinnerName}</b> picked <b>${soloWinner.pick}</b> and takes the solo drop! (+${rewardBits} ⌬)` +
+        '</blockquote>',
+      '',
+      DEV_FOOTER,
+    ].join('\n');
+
+    try {
+      await api.editMessageText(session.chatId, session.messageId, soloCard, {
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [] },
+        link_preview_options: { is_disabled: true },
+        disable_web_page_preview: true,
+      });
+    } catch (err) {
+      if (!err.message?.includes('message is not modified')) {
+        console.error('Failed to edit solo Keynes drop message:', err.message);
+        try {
+          await api.sendMessage(session.chatId, soloCard, {
+            parse_mode: 'HTML',
+            link_preview_options: { is_disabled: true },
+            disable_web_page_preview: true,
+          });
+        } catch {}
       }
     }
     return;
@@ -621,18 +671,60 @@ export async function finalizeGameSession(session, api) {
  * Programmatically or manually start a Keynesian Beauty Contest game session.
  * Persists the game to Turso and starts the 10-minute timer.
  */
-export async function createGameSession(api, { chatId, hostUserId = null, hostName = 'Kael (Automated Drop)', isAutomated = false, betAmount = 0 }) {
-  // Check in-memory active games
-  for (const s of games.values()) {
-    if (String(s.chatId) === String(chatId) && s.status === 'open') {
+export async function createGameSession(api, { chatId, hostUserId = null, hostName = 'Kael (Automated Drop)', isAutomated = false, isHourly = false, betAmount = 0 }) {
+  const isHourlyGame = Boolean(isHourly || isAutomated || hostUserId === 'SYSTEM' || !hostUserId);
+
+  // If this is an hourly drop, clean up any previous active hourly drop in this chat first
+  if (isHourlyGame) {
+    let oldSession = null;
+    for (const s of games.values()) {
+      if (String(s.chatId) === String(chatId) && s.status === 'open') {
+        oldSession = s;
+        break;
+      }
+    }
+
+    if (!oldSession) {
+      const dbGame = await getOpenKeynesGameForChat(chatId);
+      if (dbGame) {
+        oldSession = await getOrLoadGameSession(dbGame.gameId);
+      }
+    }
+
+    if (oldSession && oldSession.status === 'open') {
+      const picks = await getKeynesPicks(oldSession.gameId);
+      const pickCount = picks ? picks.size : 0;
+
+      if (pickCount === 0) {
+        if (oldSession.messageId) {
+          try {
+            await api.deleteMessage(oldSession.chatId, oldSession.messageId);
+          } catch (delErr) {
+            console.error('Failed to pre-delete open empty Keynes drop message:', delErr.message);
+          }
+        }
+        oldSession.status = 'closed';
+        await updateActiveKeynesGameStatus(oldSession.gameId, 'closed');
+        if (oldSession.expireTimer) clearTimeout(oldSession.expireTimer);
+        games.delete(oldSession.gameId);
+      } else {
+        // Has participants: resolve the old drop before creating the new one
+        await finalizeGameSession(oldSession, api);
+      }
+    }
+  } else {
+    // For manual games: check in-memory active games
+    for (const s of games.values()) {
+      if (String(s.chatId) === String(chatId) && s.status === 'open') {
+        return null;
+      }
+    }
+
+    // Check Turso DB for open game in this chat
+    const existingDbGame = await getOpenKeynesGameForChat(chatId);
+    if (existingDbGame) {
       return null;
     }
-  }
-
-  // Check Turso DB for open game in this chat
-  const existingDbGame = await getOpenKeynesGameForChat(chatId);
-  if (existingDbGame) {
-    return null;
   }
 
   const gameId = crypto.randomUUID().slice(0, 8);
@@ -642,9 +734,10 @@ export async function createGameSession(api, { chatId, hostUserId = null, hostNa
     gameId,
     chatId: String(chatId),
     messageId: null,
-    hostUserId: isAutomated ? 'SYSTEM' : (hostUserId ? String(hostUserId) : 'SYSTEM'),
+    hostUserId: isHourlyGame ? 'SYSTEM' : (hostUserId ? String(hostUserId) : 'SYSTEM'),
     hostName,
-    isAutomated: Boolean(isAutomated || hostUserId === 'SYSTEM' || !hostUserId),
+    isAutomated: isHourlyGame,
+    isHourly: isHourlyGame,
     betAmount: Number(betAmount || 0),
     createdAt: Date.now(),
     status: 'open',
@@ -703,6 +796,7 @@ export async function restoreActiveGamesOnStartup(api) {
       const picks = await getKeynesPicks(g.gameId);
       const session = {
         ...g,
+        isHourly: Boolean(g.isAutomated),
         picks,
         expireTimer: null,
         debounceTimer: null,
@@ -739,50 +833,13 @@ export async function dropHourlyGames(api) {
 
     for (const chatId of chatIds) {
       try {
-        // Check for any currently open game in memory or DB
-        let existingSession = null;
-        for (const s of games.values()) {
-          if (String(s.chatId) === String(chatId) && s.status === 'open') {
-            existingSession = s;
-            break;
-          }
-        }
-
-        if (!existingSession) {
-          const dbGame = await getOpenKeynesGameForChat(chatId);
-          if (dbGame) {
-            existingSession = await getOrLoadGameSession(dbGame.gameId);
-          }
-        }
-
-        // If there's an existing open game that has reached its window, finalize it first
-        if (existingSession && existingSession.status === 'open') {
-          const picks = await getKeynesPicks(existingSession.gameId);
-          const pickCount = picks ? picks.size : 0;
-
-          // If nobody participated, delete the old message to avoid clutter
-          if (pickCount === 0 && existingSession.messageId) {
-            try {
-              await api.deleteMessage(existingSession.chatId, existingSession.messageId);
-            } catch (delErr) {
-              console.error('Failed to delete empty previous game message:', delErr.message);
-            }
-            existingSession.status = 'closed';
-            await updateActiveKeynesGameStatus(existingSession.gameId, 'closed');
-            if (existingSession.expireTimer) clearTimeout(existingSession.expireTimer);
-            games.delete(existingSession.gameId);
-          } else {
-            // If someone participated, finalize and reveal the results
-            await finalizeGameSession(existingSession, api);
-          }
-        }
-
-        // Drop the new hourly game
+        // Drop the new hourly game (createGameSession handles pre-drop cleanup of old unplayed drops)
         await createGameSession(api, {
           chatId,
           hostUserId: 'SYSTEM',
           hostName: 'Kael (Hourly Drop)',
           isAutomated: true,
+          isHourly: true,
         });
       } catch (chatErr) {
         console.error(`Failed automated drop in chat ${chatId}:`, chatErr.message);
