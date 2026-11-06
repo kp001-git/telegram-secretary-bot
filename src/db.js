@@ -97,6 +97,17 @@ await db.execute(`
 `);
 
 await db.execute(`
+  CREATE TABLE IF NOT EXISTS quiz_questions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    category TEXT NOT NULL,
+    question TEXT NOT NULL,
+    options_json TEXT NOT NULL,
+    correct_index INTEGER NOT NULL,
+    explanation TEXT
+  );
+`);
+
+await db.execute(`
   CREATE TABLE IF NOT EXISTS user_economy (
     user_id INTEGER PRIMARY KEY,
     username TEXT,
@@ -423,6 +434,46 @@ export async function getQuizLeaderboard(limit = 10, chatId = null) {
     return res.rows;
   } catch (err) {
     console.error('Failed to get quiz leaderboard:', err.message);
+    return [];
+  }
+}
+
+/**
+ * Fetch random quiz questions from Turso by category.
+ */
+export async function getRandomQuizQuestions(category, limit = 3) {
+  try {
+    const res = await db.execute({
+      sql: `
+        SELECT question, options_json, correct_index, explanation
+        FROM quiz_questions
+        WHERE category = ?
+        ORDER BY RANDOM()
+        LIMIT ?
+      `,
+      args: [String(category), Number(limit)],
+    });
+
+    if (!res.rows || res.rows.length === 0) {
+      return [];
+    }
+
+    return res.rows.map((r) => {
+      let options = [];
+      try {
+        options = JSON.parse(r.options_json);
+      } catch {
+        options = [];
+      }
+      return {
+        question: r.question,
+        options,
+        correctIndex: Number(r.correct_index),
+        explanation: r.explanation || '',
+      };
+    });
+  } catch (err) {
+    console.error(`Failed to fetch questions for category ${category}:`, err.message);
     return [];
   }
 }

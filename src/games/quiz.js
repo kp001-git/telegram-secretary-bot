@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { Composer, InlineKeyboard } from 'grammy';
-import { recordQuizResult, getQuizLeaderboard, addBits } from '../db.js';
+import { recordQuizResult, getQuizLeaderboard, addBits, getRandomQuizQuestions } from '../db.js';
 
 export const quizComposer = new Composer();
 
@@ -204,8 +204,17 @@ function getFlagQuestion() {
  * Fetch 3 questions from Open Trivia Database API (or fall back to curated pools).
  */
 async function fetchQuestionsForCategory(categoryKey) {
-  // 1. Medicine & Health -> Purely curated high-yield clinical/medical bank
-  if (categoryKey === 'med') {
+  // 1. Sastry Microbiology & Immunology (Turso DB Question Bank)
+  if (categoryKey === 'micro_immuno' || categoryKey === 'med') {
+    try {
+      const dbQuestions = await getRandomQuizQuestions('micro_immuno', 3);
+      if (dbQuestions && dbQuestions.length >= 3) {
+        return dbQuestions;
+      }
+    } catch (dbErr) {
+      console.error('Failed to query micro_immuno questions from Turso:', dbErr.message);
+    }
+    // Emergency fallback to curated medical bank if database query returns empty
     const pool = shuffle(MEDICAL_BANK);
     return pool.slice(0, 3);
   }
@@ -285,7 +294,7 @@ export const activeQuizGames = new Map();
 export const pollToGameMap = new Map();
 
 const CATEGORY_NAMES = {
-  med: '🩺 Medicine & Health',
+  micro_immuno: '🧫 Microbiology & Immunology',
   geo: '🌍 Geography & Flags',
   sci: '🔬 Science & Nature',
   his: '📚 History & Books',
@@ -314,15 +323,15 @@ function renderSetupCard(starterName) {
  */
 function buildSetupKeyboard(gameId) {
   return new InlineKeyboard()
-    .text('🩺 Medicine & Health', `quiz_cat:med:${gameId}`)
+    .text('🧫 Microbiology & Immunology', `quiz_cat:micro_immuno:${gameId}`)
+    .row()
     .text('🌍 Geography & Flags', `quiz_cat:geo:${gameId}`)
-    .row()
     .text('🔬 Science & Nature', `quiz_cat:sci:${gameId}`)
+    .row()
     .text('📚 History & Books', `quiz_cat:his:${gameId}`)
-    .row()
     .text('🎬 Film & Pop Culture', `quiz_cat:pop:${gameId}`)
-    .text('🧠 General Knowledge', `quiz_cat:gen:${gameId}`)
     .row()
+    .text('🧠 General Knowledge', `quiz_cat:gen:${gameId}`)
     .text('❌ Cancel', `quiz_cancel:${gameId}`);
 }
 
@@ -584,7 +593,7 @@ quizComposer.command('quiz', async (ctx) => {
 /**
  * 2. Category Selection Callback (quiz_cat:<category>:<gameId>)
  */
-quizComposer.callbackQuery(/^quiz_cat:([a-z]+):(.+)$/, async (ctx) => {
+quizComposer.callbackQuery(/^quiz_cat:([a-z_]+):(.+)$/, async (ctx) => {
   const categoryKey = ctx.match[1];
   const gameId = ctx.match[2];
 
