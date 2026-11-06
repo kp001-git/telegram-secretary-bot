@@ -1,3 +1,6 @@
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { Composer, InlineKeyboard } from 'grammy';
 import { recordWordSeekWin, getWordSeekLeaderboard, addBits } from '../db.js';
 
@@ -7,6 +10,27 @@ export const wordSeekComposer = new Composer();
 export const activeWordGames = new Map();
 
 const DEV_FOOTER = 'dev: <a href="https://t.me/souldumpp">Soul</a>';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Load comprehensive English dictionary for validation
+let VALID_WORDS_4 = new Set();
+let VALID_WORDS_5 = new Set();
+let VALID_WORDS_6 = new Set();
+
+try {
+  const dictPath = path.join(__dirname, 'data', 'dictionary.json');
+  if (fs.existsSync(dictPath)) {
+    const raw = fs.readFileSync(dictPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    VALID_WORDS_4 = new Set(parsed.words4 || []);
+    VALID_WORDS_5 = new Set(parsed.words5 || []);
+    VALID_WORDS_6 = new Set(parsed.words6 || []);
+  }
+} catch (err) {
+  console.warn('[WordSeek] Failed to load external dictionary.json, falling back to embedded words:', err.message);
+}
 
 // Embedded comprehensive dictionaries of common English words
 const WORDS_4 = [
@@ -164,6 +188,22 @@ const WORDS_6 = [
   'VICTIM', 'VISION', 'VISUAL', 'VOLUME', 'WALKER', 'WEALTH', 'WEEKLY', 'WEIGHT', 'WINDOW', 'WINNER',
   'WINTER', 'WISDOM', 'WITHIN', 'WONDER', 'WORKER', 'WRITER', 'YELLOW',
 ];
+
+// Merge embedded target lists into valid word sets so targets are always recognized
+for (const w of WORDS_4) VALID_WORDS_4.add(w);
+for (const w of WORDS_5) VALID_WORDS_5.add(w);
+for (const w of WORDS_6) VALID_WORDS_6.add(w);
+
+/**
+ * Check if a word is in the recognized English dictionary for its length.
+ */
+export function isValidEnglishWord(word, length) {
+  const upper = String(word || '').toUpperCase().trim();
+  if (length === 4) return VALID_WORDS_4.has(upper);
+  if (length === 5) return VALID_WORDS_5.has(upper);
+  if (length === 6) return VALID_WORDS_6.has(upper);
+  return false;
+}
 
 /**
  * Escape HTML special chars.
@@ -326,6 +366,7 @@ export async function startWordSeekGame(ctx, length = 5) {
     targetWord,
     guessCount: 0,
     history: [], // { guess, feedback, userId, playerName }
+    guessedWords: new Set(),
     messageId: null,
     createdAt: Date.now(),
   };
@@ -356,13 +397,38 @@ export async function handleWordSeekGuess(ctx) {
 
   const rawText = message.text.trim();
 
-  // Must be a single alphabetical word matching target length (ignore commands or sentences)
-  if (rawText.startsWith('/') || rawText.includes(' ')) return false;
+  // Must be a single alphabetical word matching target length (ignore commands, spaces, punctuation, or numbers)
+  if (rawText.startsWith('/') || /\s/.test(rawText)) return false;
 
   const regex = new RegExp(`^[a-zA-Z]{${session.length}}$`);
   if (!regex.test(rawText)) return false;
 
   const guess = rawText.toUpperCase();
+
+  if (!session.guessedWords) {
+    session.guessedWords = new Set();
+  }
+
+  // 1. Duplicate Guess Check
+  if (session.guessedWords.has(guess)) {
+    await ctx.reply(`⚠️ <b>${escapeHtml(guess)}</b> has already been guessed in this round!`, {
+      parse_mode: 'HTML',
+      reply_parameters: { message_id: message.message_id },
+    });
+    return true;
+  }
+
+  // 2. Recognized English Dictionary Validation
+  if (!isValidEnglishWord(guess, session.length)) {
+    await ctx.reply(`⚠️ <b>${escapeHtml(guess)}</b> is not a recognized English word! (Guess not counted)`, {
+      parse_mode: 'HTML',
+      reply_parameters: { message_id: message.message_id },
+    });
+    return true;
+  }
+
+  // Record valid new guess
+  session.guessedWords.add(guess);
   session.guessCount++;
 
   const feedback = evaluateWordleGuess(guess, session.targetWord);
