@@ -71,7 +71,27 @@ function shuffle(array) {
   return arr;
 }
 
-// ----------------- Curated Medical & Healthcare Question Bank -----------------
+// ----------------- Curated Fallback Accountancy Bank -----------------
+const ACCOUNTANCY_FALLBACK_BANK = [
+  {
+    question: 'According to the Golden Rules of Accounting, what is the rule for Personal Accounts?',
+    options: ['Debit the receiver, credit the giver', 'Debit what comes in, credit what goes out', 'Debit all expenses, credit all incomes', 'Debit asset, credit liability'],
+    correctIndex: 0,
+    explanation: 'For Personal Accounts: Debit the receiver, credit the giver.',
+  },
+  {
+    question: 'What is the fundamental accounting balance sheet equation?',
+    options: ['Assets = Liabilities + Capital', 'Assets = Liabilities - Capital', 'Capital = Assets + Liabilities', 'Liabilities = Assets + Capital'],
+    correctIndex: 0,
+    explanation: 'The fundamental accounting equation is: Assets = Liabilities + Capital.',
+  },
+  {
+    question: 'Under the Straight Line Method (SLM), how is depreciation calculated each year?',
+    options: ['Fixed percentage on original cost', 'Percentage on written down value', 'Based on market value changes', 'Equal to annual net profit'],
+    correctIndex: 0,
+    explanation: 'Under Straight Line Method (SLM), depreciation is charged at a fixed percentage on the original asset cost.',
+  },
+];
 const MEDICAL_BANK = [
   {
     question: 'Which organ is the primary site of erythropoietin (EPO) production in adults?',
@@ -219,7 +239,21 @@ async function fetchQuestionsForCategory(categoryKey) {
     return pool.slice(0, 3);
   }
 
-  // 2. Geography & Flags -> Mix of country flags and geography
+  // 2. Accountancy & Finance (Turso DB Question Bank)
+  if (categoryKey === 'accountancy') {
+    try {
+      const dbQuestions = await getRandomQuizQuestions('accountancy', 3);
+      if (dbQuestions && dbQuestions.length >= 3) {
+        return dbQuestions;
+      }
+    } catch (dbErr) {
+      console.error('Failed to query accountancy questions from Turso:', dbErr.message);
+    }
+    // Emergency fallback to curated accountancy bank
+    return shuffle(ACCOUNTANCY_FALLBACK_BANK).slice(0, 3);
+  }
+
+  // 3. Geography & Flags -> Mix of country flags and geography
   if (categoryKey === 'geo') {
     const selected = [];
     const usedIndices = new Set();
@@ -295,6 +329,7 @@ export const pollToGameMap = new Map();
 
 const CATEGORY_NAMES = {
   micro_immuno: '🧫 Microbiology & Immunology',
+  accountancy: '📊 Accounting & Finance',
   geo: '🌍 Geography & Flags',
   sci: '🔬 Science & Nature',
   his: '📚 History & Books',
@@ -324,6 +359,7 @@ function renderSetupCard(starterName) {
 function buildSetupKeyboard(gameId) {
   return new InlineKeyboard()
     .text('🧫 Microbiology & Immunology', `quiz_cat:micro_immuno:${gameId}`)
+    .text('📊 Accounting & Finance', `quiz_cat:accountancy:${gameId}`)
     .row()
     .text('🌍 Geography & Flags', `quiz_cat:geo:${gameId}`)
     .text('🔬 Science & Nature', `quiz_cat:sci:${gameId}`)
