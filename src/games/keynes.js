@@ -13,6 +13,8 @@ import {
   getOpenKeynesGameForChat,
   getAllOpenKeynesGames,
   addBits,
+  deductBits,
+  getUserEconomy,
 } from '../db.js';
 import { config } from '../config.js';
 
@@ -68,6 +70,7 @@ export async function initKeynesDb(database = db) {
         host_name TEXT,
         status TEXT DEFAULT 'open',
         is_automated INTEGER DEFAULT 0,
+        bet_amount INTEGER DEFAULT 0,
         created_at INTEGER NOT NULL
       );
     `);
@@ -313,18 +316,30 @@ function renderLobbyMessage(session) {
 
   const hostDisplay = session.hostUserId && session.hostUserId !== 'SYSTEM'
     ? userLink(session.hostUserId, session.hostName)
-    : `<b>${escapeHtml(session.hostName || 'Kael (Automated Drop)')}</b>`;
+    : `<b>${escapeHtml(session.hostName || 'Kael (Hourly Drop)')}</b>`;
+
+  const durationNote = session.isAutomated
+    ? '⏳ Auto-closes in 60 minutes (or when revealed).'
+    : '⏳ Auto-closes in 10 minutes.';
+
+  const betLines = session.betAmount > 0
+    ? [
+        `⚔️ <b>Bet Entry:</b> <b>${session.betAmount} ⌬</b> per player`,
+        `💰 <b>Current Pot:</b> <b>${session.betAmount * count} ⌬</b> <i>(Winner takes all!)</i>`,
+        '',
+      ]
+    : [];
 
   return [
-    '✦ <b>KEYNES</b>',
+    '✦ <b>KEYNES</b>' + (session.betAmount > 0 ? ' • <b>DUEL ARENA</b>' : ''),
     '<blockquote><b>Host:</b> ' + hostDisplay,
     '<b>Rule:</b> Guess ⅔ of the group average (0–100).',
     '<b>Status:</b> Open <i>(Picks are secret!)</i>',
-    '',
+    ...betLines,
     `<b>Participants (${count}):</b>`,
     participantLines,
     '',
-    '⏳ Auto-closes in 10 minutes.</blockquote>',
+    durationNote + '</blockquote>',
     '',
     DEV_FOOTER,
   ].join('\n');
@@ -380,6 +395,7 @@ export async function getOrLoadGameSession(gameId) {
     hostUserId: dbGame.hostUserId,
     hostName: dbGame.hostName,
     isAutomated: dbGame.isAutomated,
+    betAmount: Number(dbGame.betAmount || 0),
     createdAt: dbGame.createdAt,
     status: dbGame.status,
     picks,
@@ -393,7 +409,7 @@ export async function getOrLoadGameSession(gameId) {
 
 /**
  * Core result calculation & final message publisher.
- * Reusable for both manual reveal (button) and 10-minute auto-reveal.
+ * Reusable for both manual reveal (button) and auto-reveal timer.
  */
 export async function finalizeGameSession(session, api) {
   if (session.status !== 'open') return;
@@ -419,8 +435,33 @@ export async function finalizeGameSession(session, api) {
     session.picks = picksFromDb;
   }
 
-  // If < 2 players participated
-  if (!session.picks || session.picks.size < 2) {
+  // Check participation:
+  // For automated hourly drops, 1 participant is enough to yield a result.
+  // If 0 participants (or < 1 for manual):
+  const minRequired = session.isAutomated ? 1 : 2;
+  const currentCount = session.picks ? session.picks.size : 0;
+
+  if (currentCount < minRequired) {
+    // If it was a duel/bet game, refund any players who deposited their bet
+    if (session.betAmount > 0 && session.picks && session.picks.size > 0) {
+      for (const p of session.picks.values()) {
+        addBits(p.userId, p.username, p.fullName || p.name, session.betAmount).catch((e) =>
+          console.error('Failed to refund expired duel bet in Keynes:', e.message)
+        );
+      }
+    }
+
+    // If nobody participated (0 picks) and it's an automated drop, delete message to prevent clutter
+    if (currentCount === 0 && session.isAutomated && session.messageId) {
+      try {
+        await api.deleteMessage(session.chatId, session.messageId);
+        return;
+      } catch (delErr) {
+        // Fall back to editing if deletion is not permitted
+        console.error('Failed to delete empty automated Keynes game message:', delErr.message);
+      }
+    }
+
     const expiredCard = [
       '✦ <b>KEYNES</b>',
       '<blockquote>⌛ <b>Time\'s up!</b>',
@@ -443,7 +484,7 @@ export async function finalizeGameSession(session, api) {
     return;
   }
 
-  // >= 2 players: Calculate results
+  // Calculate results (handles single-player or multi-player)
   const picksArray = Array.from(session.picks.values());
   const count = picksArray.length;
   const sum = picksArray.reduce((acc, p) => acc + p.pick, 0);
@@ -478,23 +519,39 @@ export async function finalizeGameSession(session, api) {
   if (uniqueDeltas[1] !== undefined) medalMap.set(uniqueDeltas[1], ' 🥈');
   if (uniqueDeltas[2] !== undefined) medalMap.set(uniqueDeltas[2], ' 🥉');
 
-  // Award Bits (⌬): Winner +50 ⌬ (all tied), Runner-up +20 ⌬ (if >= 3 unique deltas exist)
+  // Award Bits (⌬):
+  // If it's a Duel / Bet game (betAmount > 0):
+  // Total pot = betAmount * count. Winner(s) split the entire pot!
+  // If standard casual round (betAmount === 0): Winner +50 ⌬ (all tied), Runner-up +20 ⌬ (if >= 3 unique deltas exist)
   const bitsRewardMap = new Map();
-  if (uniqueDeltas[0] !== undefined) {
-    for (const p of playersWithDelta.filter((pl) => pl.delta === uniqueDeltas[0])) {
-      bitsRewardMap.set(p.userId, 50);
-      addBits(p.userId, p.username, p.fullName || p.name, 50).catch((e) =>
-        console.error('Failed to credit winner bits in Keynes:', e.message)
+  const isBetGame = Number(session.betAmount) > 0;
+  const totalPot = isBetGame ? session.betAmount * count : 0;
+
+  if (isBetGame) {
+    const potPerWinner = Math.floor(totalPot / winners.length);
+    for (const w of winners) {
+      bitsRewardMap.set(w.userId, potPerWinner);
+      addBits(w.userId, w.username, w.fullName || w.name, potPerWinner).catch((e) =>
+        console.error('Failed to credit bet pot in Keynes duel:', e.message)
       );
     }
-  }
+  } else {
+    if (uniqueDeltas[0] !== undefined) {
+      for (const p of playersWithDelta.filter((pl) => pl.delta === uniqueDeltas[0])) {
+        bitsRewardMap.set(p.userId, 50);
+        addBits(p.userId, p.username, p.fullName || p.name, 50).catch((e) =>
+          console.error('Failed to credit winner bits in Keynes:', e.message)
+        );
+      }
+    }
 
-  if (uniqueDeltas.length >= 3 && uniqueDeltas[1] !== undefined) {
-    for (const p of playersWithDelta.filter((pl) => pl.delta === uniqueDeltas[1])) {
-      bitsRewardMap.set(p.userId, 20);
-      addBits(p.userId, p.username, p.fullName || p.name, 20).catch((e) =>
-        console.error('Failed to credit runner-up bits in Keynes:', e.message)
-      );
+    if (uniqueDeltas.length >= 3 && uniqueDeltas[1] !== undefined) {
+      for (const p of playersWithDelta.filter((pl) => pl.delta === uniqueDeltas[1])) {
+        bitsRewardMap.set(p.userId, 20);
+        addBits(p.userId, p.username, p.fullName || p.name, 20).catch((e) =>
+          console.error('Failed to credit runner-up bits in Keynes:', e.message)
+        );
+      }
     }
   }
 
@@ -514,17 +571,20 @@ export async function finalizeGameSession(session, api) {
   }
 
   const winnerNames = winners.map((w) => userLink(w.userId, w.name)).join(', ');
-  const matchAward = getMatchBadge(minDelta);
+  const matchAward = count === 1 ? '🎯 Lone Wolf' : getMatchBadge(minDelta);
 
   // Generate Kael AI commentary or roast
-  const commentary = await generateKaelCommentary({ average, target, winners, outlier, count });
+  const commentary = count === 1
+    ? `Solo player guessing against the void. Respect the hustle, but invite some friends next time.`
+    : await generateKaelCommentary({ average, target, winners, outlier, count });
 
   const resultsCard = [
-    '✦ <b>KEYNES</b>',
+    '✦ <b>KEYNES</b>' + (isBetGame ? ' • <b>DUEL ARENA RESULTS</b>' : ''),
     '<blockquote><b>Picks</b>',
     submissionLines,
     '',
-    `<b>${count} players</b>`,
+    `<b>${count} player${count > 1 ? 's' : ''}</b>`,
+    isBetGame ? `💰 <b>Total Pot Won:</b> <b>${totalPot} ⌬</b>` : '',
     `Average <b>${average.toFixed(2)}</b>`,
     `⅔ target <b>${target.toFixed(2)}</b>`,
     '',
@@ -535,7 +595,7 @@ export async function finalizeGameSession(session, api) {
     `💬 <b>Kael:</b> <i>"${commentary}"</i></blockquote>`,
     '',
     DEV_FOOTER,
-  ].join('\n');
+  ].filter(Boolean).join('\n');
 
   try {
     await api.editMessageText(session.chatId, session.messageId, resultsCard, {
@@ -561,7 +621,7 @@ export async function finalizeGameSession(session, api) {
  * Programmatically or manually start a Keynesian Beauty Contest game session.
  * Persists the game to Turso and starts the 10-minute timer.
  */
-export async function createGameSession(api, { chatId, hostUserId = null, hostName = 'Kael (Automated Drop)', isAutomated = false }) {
+export async function createGameSession(api, { chatId, hostUserId = null, hostName = 'Kael (Automated Drop)', isAutomated = false, betAmount = 0 }) {
   // Check in-memory active games
   for (const s of games.values()) {
     if (String(s.chatId) === String(chatId) && s.status === 'open') {
@@ -585,6 +645,7 @@ export async function createGameSession(api, { chatId, hostUserId = null, hostNa
     hostUserId: isAutomated ? 'SYSTEM' : (hostUserId ? String(hostUserId) : 'SYSTEM'),
     hostName,
     isAutomated: Boolean(isAutomated || hostUserId === 'SYSTEM' || !hostUserId),
+    betAmount: Number(betAmount || 0),
     createdAt: Date.now(),
     status: 'open',
     picks: new Map(),
@@ -614,14 +675,15 @@ export async function createGameSession(api, { chatId, hostUserId = null, hostNa
   await saveActiveKeynesGame(session);
   games.set(gameId, session);
 
-  // 10-minute Auto-Reveal / Auto-Finalize Timer
+  // Duration: 60 minutes for automated drops, 10 minutes for manual games
+  const timerDuration = session.isAutomated ? 60 * 60 * 1000 : 10 * 60 * 1000;
   session.expireTimer = setTimeout(async () => {
     try {
       await finalizeGameSession(session, api);
     } catch (err) {
-      console.error(`Error in 10-minute auto-reveal for game ${gameId}:`, err.message);
+      console.error(`Error in auto-reveal for game ${gameId}:`, err.message);
     }
-  }, 10 * 60 * 1000);
+  }, timerDuration);
 
   return session;
 }
@@ -646,8 +708,9 @@ export async function restoreActiveGamesOnStartup(api) {
         debounceTimer: null,
       };
 
+      const gameDuration = g.isAutomated ? 60 * 60 * 1000 : 10 * 60 * 1000;
       const elapsed = Date.now() - g.createdAt;
-      const remainingTime = Math.max(1000, 10 * 60 * 1000 - elapsed);
+      const remainingTime = Math.max(1000, gameDuration - elapsed);
 
       session.expireTimer = setTimeout(async () => {
         try {
@@ -676,6 +739,45 @@ export async function dropHourlyGames(api) {
 
     for (const chatId of chatIds) {
       try {
+        // Check for any currently open game in memory or DB
+        let existingSession = null;
+        for (const s of games.values()) {
+          if (String(s.chatId) === String(chatId) && s.status === 'open') {
+            existingSession = s;
+            break;
+          }
+        }
+
+        if (!existingSession) {
+          const dbGame = await getOpenKeynesGameForChat(chatId);
+          if (dbGame) {
+            existingSession = await getOrLoadGameSession(dbGame.gameId);
+          }
+        }
+
+        // If there's an existing open game that has reached its window, finalize it first
+        if (existingSession && existingSession.status === 'open') {
+          const picks = await getKeynesPicks(existingSession.gameId);
+          const pickCount = picks ? picks.size : 0;
+
+          // If nobody participated, delete the old message to avoid clutter
+          if (pickCount === 0 && existingSession.messageId) {
+            try {
+              await api.deleteMessage(existingSession.chatId, existingSession.messageId);
+            } catch (delErr) {
+              console.error('Failed to delete empty previous game message:', delErr.message);
+            }
+            existingSession.status = 'closed';
+            await updateActiveKeynesGameStatus(existingSession.gameId, 'closed');
+            if (existingSession.expireTimer) clearTimeout(existingSession.expireTimer);
+            games.delete(existingSession.gameId);
+          } else {
+            // If someone participated, finalize and reveal the results
+            await finalizeGameSession(existingSession, api);
+          }
+        }
+
+        // Drop the new hourly game
         await createGameSession(api, {
           chatId,
           hostUserId: 'SYSTEM',
@@ -816,9 +918,9 @@ function scheduleLobbyUpdate(session, api, botUsername) {
 // ----------------- Command & Event Listeners -----------------
 
 /**
- * 1. /johnmay: Start a new Keynesian Beauty Contest
+ * 1. /johnmay or /duel /bet: Start a new Keynesian Beauty Contest (Casual or Duel Bet)
  */
-keynesComposer.command('johnmay', async (ctx) => {
+keynesComposer.command(['johnmay', 'duel', 'bet'], async (ctx) => {
   const chatId = ctx.chat.id;
 
   // Check if an open game already exists in this chat
@@ -842,11 +944,50 @@ keynesComposer.command('johnmay', async (ctx) => {
   const hostUserId = ctx.from?.id;
   const hostName = ctx.from?.first_name || ctx.from?.username || 'Host';
 
+  // Parse bet amount if initiated via /duel, /bet, or "/johnmay bet <amount>"
+  const text = (ctx.message?.text || '').trim();
+  const parts = text.split(/\s+/);
+  let betAmount = 0;
+
+  // Formats:
+  // /duel <amount>
+  // /bet <amount>
+  // /johnmay <amount>
+  // /johnmay bet <amount>
+  if (parts.length > 1) {
+    let candidate = parts[1];
+    if (candidate.toLowerCase() === 'bet' && parts.length > 2) {
+      candidate = parts[2];
+    }
+    const parsed = parseInt(candidate, 10);
+    if (!isNaN(parsed) && parsed > 0) {
+      betAmount = parsed;
+    }
+  }
+
+  // If a bet amount is specified, verify host has enough Bits
+  if (betAmount > 0) {
+    if (hostUserId) {
+      const eco = await getUserEconomy(hostUserId);
+      if (eco.bits < betAmount) {
+        await ctx.reply(
+          `⚠️ <b>Insufficient Bits!</b>\nYou need at least <b>${betAmount} ⌬</b> to host this duel. Your current balance is <b>${eco.bits} ⌬</b>.`,
+          {
+            reply_parameters: { message_id: ctx.message.message_id },
+            parse_mode: 'HTML',
+          }
+        );
+        return;
+      }
+    }
+  }
+
   await createGameSession(ctx.api, {
     chatId,
     hostUserId,
     hostName,
     isAutomated: false,
+    betAmount,
   });
 });
 
@@ -868,10 +1009,11 @@ keynesComposer.command('start', async (ctx, next) => {
     const gameId = match.slice('keynes_'.length).trim();
     const session = await getOrLoadGameSession(gameId);
 
+    const maxAge = session.isAutomated ? 60 * 60 * 1000 : 10 * 60 * 1000;
     if (
       !session ||
       session.status !== 'open' ||
-      Date.now() - session.createdAt > 10 * 60 * 1000
+      Date.now() - session.createdAt > maxAge
     ) {
       await ctx.reply(
         '✦ <b>KEYNES</b>\n<blockquote>⚠️ This game session has ended, expired, or does not exist.</blockquote>',
@@ -885,8 +1027,12 @@ keynesComposer.command('start', async (ctx, next) => {
     }
 
     userStateMap.set(ctx.from.id, { gameId, chatId: session.chatId });
+    const betNote = session.betAmount > 0
+      ? `\n\n⚔️ <b>Bet Entry:</b> <b>${session.betAmount} ⌬</b> will be placed into the pot when you submit your pick.`
+      : '';
+
     await ctx.reply(
-      '✦ <b>KEYNES</b>\n<blockquote>🔢 Enter your secret pick (an integer from <b>0 to 100</b>) for the Keynesian contest:</blockquote>',
+      `✦ <b>KEYNES</b>${session.betAmount > 0 ? ' • <b>DUEL</b>' : ''}\n<blockquote>🔢 Enter your secret pick (an integer from <b>0 to 100</b>) for the Keynesian contest:${betNote}</blockquote>`,
       {
         parse_mode: 'HTML',
         link_preview_options: { is_disabled: true },
@@ -945,6 +1091,31 @@ keynesComposer.on('message:text', async (ctx, next) => {
         return;
       }
 
+      // If it is a Bet game, verify and deduct the bet from user's balance
+      if (session.betAmount > 0) {
+        // If user hasn't already picked (or if updating, only deduct if new)
+        const alreadyPicked = session.picks.has(ctx.from.id);
+        if (!alreadyPicked) {
+          const eco = await getUserEconomy(ctx.from.id);
+          if (eco.bits < session.betAmount) {
+            await ctx.reply(
+              `⚠️ <b>Insufficient Bits!</b>\nThis duel requires a bet of <b>${session.betAmount} ⌬</b>.\nYour current balance is only <b>${eco.bits} ⌬</b>.\nGet more Bits by winning casual games or trivia!`,
+              { parse_mode: 'HTML' }
+            );
+            return;
+          }
+
+          const deducted = await deductBits(ctx.from.id, session.betAmount);
+          if (!deducted) {
+            await ctx.reply(
+              `⚠️ <b>Transaction failed:</b> Could not deduct <b>${session.betAmount} ⌬</b> from your balance. Please try again.`,
+              { parse_mode: 'HTML' }
+            );
+            return;
+          }
+        }
+      }
+
       const displayName = ctx.from.first_name || ctx.from.username || 'Player';
       const username = ctx.from.username || '';
       const fullName = [ctx.from.first_name, ctx.from.last_name].filter(Boolean).join(' ') || displayName;
@@ -965,8 +1136,13 @@ keynesComposer.on('message:text', async (ctx, next) => {
 
       userStateMap.delete(userId);
 
+      const betConfirm = session.betAmount > 0
+        ? ` (<b>${session.betAmount} ⌬</b> placed in pot)`
+        : '';
+
       await ctx.reply(
-        '✅ Your pick of ' + num + ' has been recorded! Head back to the group.'
+        `✅ Your pick of <b>${num}</b> has been recorded!${betConfirm} Head back to the group.`,
+        { parse_mode: 'HTML' }
       );
 
       const botUsername = await getBotUsername(ctx);
@@ -1013,9 +1189,11 @@ keynesComposer.callbackQuery(/^keynes_reveal_(.+)$/, async (ctx) => {
     }
   }
 
-  if (!session.picks || session.picks.size < 2) {
+  const minPicksNeeded = session.isAutomated ? 1 : 2;
+  if (!session.picks || session.picks.size < minPicksNeeded) {
+    const minText = session.isAutomated ? 'at least 1 participant' : 'at least 2 participants';
     return ctx.answerCallbackQuery({
-      text: '⚠️ Need at least 2 participants to calculate results!',
+      text: `⚠️ Need ${minText} to calculate results!`,
       show_alert: true,
     });
   }
@@ -1069,6 +1247,15 @@ keynesComposer.callbackQuery(/^keynes_cancel_(.+)$/, async (ctx) => {
   if (session.debounceTimer) {
     clearTimeout(session.debounceTimer);
     session.debounceTimer = null;
+  }
+
+  // Refund bets if it was a duel/bet game and players had already submitted picks
+  if (session.betAmount > 0 && session.picks && session.picks.size > 0) {
+    for (const p of session.picks.values()) {
+      addBits(p.userId, p.username, p.fullName || p.name, session.betAmount).catch((e) =>
+        console.error('Failed to refund bet in Keynes cancel:', e.message)
+      );
+    }
   }
 
   games.delete(gameId);

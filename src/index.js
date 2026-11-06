@@ -1,7 +1,17 @@
 import http from 'http';
-import { Bot } from 'grammy';
+import { Bot, InlineKeyboard } from 'grammy';
 import { config } from './config.js';
-import { saveMessage, getChatHistory, clearChatHistory, trackActiveChat, getUserEconomy, getEconomyLeaderboard } from './db.js';
+import {
+  saveMessage,
+  getChatHistory,
+  clearChatHistory,
+  trackActiveChat,
+  getUserEconomy,
+  getEconomyLeaderboard,
+  deductBits,
+  addBits,
+  findUserEconomy,
+} from './db.js';
 import { generateResponse, botMetrics } from './llm.js';
 import { keynesComposer, dropHourlyGames, restoreActiveGamesOnStartup } from './games/keynes.js';
 import { quizComposer } from './games/quiz.js';
@@ -297,16 +307,46 @@ async function executeClear(ctx) {
 // ----------------- Economy Commands (Bits ⌬) -----------------
 
 async function executeBits(ctx) {
-  const userId = ctx.from?.id;
-  if (!userId) return;
+  const text = (ctx.message?.text || '').trim();
+  const parts = text.split(/\s+/);
 
-  const fullName = [ctx.from.first_name, ctx.from.last_name].filter(Boolean).join(' ') || ctx.from.first_name || 'Player';
-  const eco = await getUserEconomy(userId);
+  let targetUserId = ctx.from?.id;
+  let targetFullName = [ctx.from?.first_name, ctx.from?.last_name].filter(Boolean).join(' ') || ctx.from?.first_name || 'Player';
+  let isCheckingOther = false;
+
+  // Case 1: Check bits of replied-to user
+  if (ctx.message?.reply_to_message?.from) {
+    const repliedUser = ctx.message.reply_to_message.from;
+    targetUserId = repliedUser.id;
+    targetFullName = [repliedUser.first_name, repliedUser.last_name].filter(Boolean).join(' ') || repliedUser.first_name || 'Player';
+    isCheckingOther = targetUserId !== ctx.from?.id;
+  }
+  // Case 2: Check bits of mentioned user (e.g. /balance @username or /bits @username)
+  else if (parts.length > 1) {
+    const candidate = parts[1].trim();
+    const found = await findUserEconomy(candidate);
+    if (found) {
+      targetUserId = found.userId;
+      targetFullName = found.fullName || (found.username ? `@${found.username}` : 'Player');
+      isCheckingOther = targetUserId !== ctx.from?.id;
+    } else {
+      await sendReply(
+        ctx,
+        `⚠️ <b>User not found:</b> Could not find recorded Bits for <code>${candidate}</code>. They might have never played a game yet.`,
+        { parse_mode: 'HTML' }
+      );
+      return;
+    }
+  }
+
+  if (!targetUserId) return;
+
+  const eco = await getUserEconomy(targetUserId);
 
   const walletCard = [
     '<blockquote>',
-    '🪙 <b>KAEL WALLET</b>',
-    `Player: <b>${fullName}</b>`,
+    `🪙 <b>KAEL WALLET${isCheckingOther ? ' • INSPECT' : ''}</b>`,
+    `Player: <b>${targetFullName}</b>`,
     `Balance: <b>${eco.bits} ⌬ Bits</b>`,
     `All-time Earned: ${eco.totalEarned} ⌬`,
     eco.rank ? `Global Rank: #${eco.rank}` : '',
@@ -322,48 +362,185 @@ async function executeBits(ctx) {
   });
 }
 
-async function executeRich(ctx) {
-  const rows = await getEconomyLeaderboard(10);
+/**
+ * Transfer Bits between users: /give <amount> (in reply to target user, or /give @username <amount>)
+ */
+async function executeGive(ctx) {
+  const senderId = ctx.from?.id;
+  if (!senderId) return;
+
+  const text = (ctx.message?.text || '').trim();
+  const parts = text.split(/\s+/);
+
+  let targetUserId = null;
+  let targetName = null;
+  let targetUsername = null;
+  let amount = 0;
+
+  // Pattern A: Replying to someone's message -> /give 50
+  if (ctx.message?.reply_to_message?.from) {
+    const target = ctx.message.reply_to_message.from;
+    targetUserId = target.id;
+    targetName = [target.first_name, target.last_name].filter(Boolean).join(' ') || target.first_name || 'Player';
+    targetUsername = target.username || '';
+
+    if (parts.length > 1) {
+      amount = parseInt(parts[1], 10);
+    }
+  }
+  // Pattern B: Specifying username and amount -> /give @username 50 or /give 50 @username
+  else if (parts.length >= 3) {
+    let candidateUser = null;
+    let candidateAmt = null;
+
+    if (parts[1].startsWith('@') || isNaN(parseInt(parts[1], 10))) {
+      candidateUser = parts[1];
+      candidateAmt = parseInt(parts[2], 10);
+    } else {
+      candidateAmt = parseInt(parts[1], 10);
+      candidateUser = parts[2];
+    }
+
+    amount = candidateAmt;
+    const found = await findUserEconomy(candidateUser);
+    if (found) {
+      targetUserId = found.userId;
+      targetName = found.fullName || (found.username ? `@${found.username}` : 'Player');
+      targetUsername = found.username || '';
+    } else {
+      await sendReply(
+        ctx,
+        `⚠️ <b>User not found:</b> Could not find a registered player with handle <code>${candidateUser}</code>.`,
+        { parse_mode: 'HTML' }
+      );
+      return;
+    }
+  } else {
+    await sendReply(
+      ctx,
+      '✦ <b>TRANSFER BITS (⌬)</b>\n<blockquote>💡 <b>Usage:</b>\n• Reply to a user\'s message: <code>/give 50</code>\n• Or mention their handle: <code>/give @username 50</code></blockquote>',
+      { parse_mode: 'HTML' }
+    );
+    return;
+  }
+
+  // Validate amount
+  if (isNaN(amount) || amount <= 0) {
+    await sendReply(ctx, '⚠️ Please provide a valid positive amount of Bits to give. (e.g. <code>/give 50</code>)', { parse_mode: 'HTML' });
+    return;
+  }
+
+  // Prevent self-transfer
+  if (String(senderId) === String(targetUserId)) {
+    await sendReply(ctx, '⚠️ You cannot give Bits to yourself!', { parse_mode: 'HTML' });
+    return;
+  }
+
+  // Check sender balance
+  const senderEco = await getUserEconomy(senderId);
+  if (senderEco.bits < amount) {
+    await sendReply(
+      ctx,
+      `⚠️ <b>Insufficient Bits!</b>\nYou have <b>${senderEco.bits} ⌬</b>, but tried to send <b>${amount} ⌬</b>.`,
+      { parse_mode: 'HTML' }
+    );
+    return;
+  }
+
+  // Deduct from sender
+  const deducted = await deductBits(senderId, amount);
+  if (!deducted) {
+    await sendReply(ctx, '⚠️ Transfer failed: Could not deduct Bits from your account.', { parse_mode: 'HTML' });
+    return;
+  }
+
+  // Credit to recipient
+  await addBits(targetUserId, targetUsername, targetName, amount);
+
+  const senderName = [ctx.from.first_name, ctx.from.last_name].filter(Boolean).join(' ') || ctx.from.first_name || 'Player';
+
+  const transferCard = [
+    '<blockquote>',
+    '💸 <b>BITS TRANSFER SUCCESSFUL</b>',
+    `From: <b>${senderName}</b>`,
+    `To: <b>${targetName}</b>`,
+    `Amount: <b>+${amount} ⌬ Bits</b>`,
+    '</blockquote>',
+    '',
+    'dev: <a href="https://t.me/souldumpp">Soul</a>',
+  ].join('\n');
+
+  await sendReply(ctx, transferCard, {
+    parse_mode: 'HTML',
+    link_preview_options: { is_disabled: true },
+    disable_web_page_preview: true,
+  });
+}
+
+function buildEconomyLeaderboardKeyboard(chatId, activeView = 'group') {
+  const isGroup = activeView === 'group';
+  const targetId = chatId || 'global';
+  return new InlineKeyboard()
+    .text(isGroup ? '• 👥 Group •' : '👥 Group', `bits_lb:group:${targetId}`)
+    .text(!isGroup ? '• 🌍 World •' : '🌍 World', `bits_lb:world:${targetId}`);
+}
+
+async function renderEconomyLeaderboardCard(chatId, viewMode = 'group') {
+  const isGroup = viewMode === 'group' && chatId && chatId !== 'global';
+  const rows = await getEconomyLeaderboard(10, isGroup ? chatId : null);
+
+  const scopeLabel = isGroup ? 'GROUP' : 'WORLD';
+  const keyboard = buildEconomyLeaderboardKeyboard(chatId, viewMode);
 
   if (!rows || rows.length === 0) {
     const emptyCard = [
       '<blockquote>',
-      '🏆 <b>KAEL WEALTH RANKING</b>',
+      `🏆 <b>KAEL WEALTH RANKING — ${scopeLabel}</b>`,
       '━━━━━━━━━━━━━━━━━━━━━',
-      'No players have earned Bits yet. Play /johnmay or /quiz to earn!',
+      `No recorded player wealth in this ${isGroup ? 'group' : 'board'} yet. Play /johnmay or /quiz to earn!`,
       '━━━━━━━━━━━━━━━━━━━━━',
       '</blockquote>',
+      '',
+      '<i>Switch views with the buttons below.</i>',
       '',
       'dev: <a href="https://t.me/souldumpp">Soul</a>',
     ].join('\n');
 
-    await sendReply(ctx, emptyCard, {
-      parse_mode: 'HTML',
-      link_preview_options: { is_disabled: true },
-      disable_web_page_preview: true,
-    });
-    return;
+    return { text: emptyCard, keyboard };
   }
 
   const medals = ['🥇', '🥈', '🥉'];
   const lines = rows.map((r, idx) => {
     const medal = medals[idx] || `${idx + 1}.`;
     const name = r.full_name || (r.username ? `@${r.username}` : 'Player');
-    return `${medal} ${name} — <b>${r.bits} ⌬</b>`;
+    return `${medal} <b>${name}</b> — <b>${r.bits} ⌬</b>`;
   });
 
   const card = [
     '<blockquote>',
-    '🏆 <b>KAEL WEALTH RANKING</b>',
+    `🏆 <b>KAEL WEALTH RANKING — ${scopeLabel}</b>`,
     '━━━━━━━━━━━━━━━━━━━━━',
     ...lines,
     '━━━━━━━━━━━━━━━━━━━━━',
     '</blockquote>',
     '',
+    '<i>Switch views with the buttons below.</i>',
+    '',
     'dev: <a href="https://t.me/souldumpp">Soul</a>',
   ].join('\n');
 
-  await sendReply(ctx, card, {
+  return { text: card, keyboard };
+}
+
+async function executeRich(ctx) {
+  const chatId = ctx.chat?.id ? String(ctx.chat.id) : null;
+  const isPrivate = ctx.chat?.type === 'private';
+  const defaultView = isPrivate ? 'world' : 'group';
+
+  const { text, keyboard } = await renderEconomyLeaderboardCard(chatId, defaultView);
+
+  await sendReply(ctx, text, {
+    reply_markup: keyboard,
     parse_mode: 'HTML',
     link_preview_options: { is_disabled: true },
     disable_web_page_preview: true,
@@ -379,7 +556,32 @@ bot.command('start', executeStart);
 bot.command('about', executeAbout);
 bot.command('help', executeHelp);
 bot.command(['bits', 'balance'], executeBits);
+bot.command('give', executeGive);
 bot.command(['rich', 'topbits'], executeRich);
+
+// Callback query listener for Economy Leaderboard view toggle
+bot.callbackQuery(/^bits_lb:(group|world):(.+)$/, async (ctx) => {
+  const viewMode = ctx.match[1];
+  const targetChatId = ctx.match[2];
+
+  await ctx.answerCallbackQuery();
+
+  const { text, keyboard } = await renderEconomyLeaderboardCard(targetChatId, viewMode);
+
+  try {
+    await ctx.editMessageText(text, {
+      reply_markup: keyboard,
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      disable_web_page_preview: true,
+    });
+  } catch (err) {
+    if (!err.message?.includes('message is not modified')) {
+      console.error('Failed to update economy leaderboard view:', err.message);
+    }
+  }
+});
+
 bot.command('status', createAdminCommandHandler(executeStatus));
 bot.command('mute', createAdminCommandHandler(executeMute));
 bot.command('unmute', createAdminCommandHandler(executeUnmute));
@@ -585,9 +787,11 @@ async function registerCommands() {
   const defaultCommands = [
     { command: 'start', description: 'Overview and welcome intro' },
     { command: 'help', description: 'Display command manual & support' },
-    { command: 'bits', description: 'View your Bits wallet balance & rank' },
-    { command: 'rich', description: 'Global wealth ranking leaderboard' },
-    { command: 'johnmay', description: 'Start  Contest (0–100)' },
+    { command: 'bits', description: 'Check your Bits balance or inspect others' },
+    { command: 'give', description: 'Transfer Bits to another player (/give 50)' },
+    { command: 'rich', description: 'Wealth ranking leaderboard (Group & World)' },
+    { command: 'johnmay', description: 'Start Contest or /duel <bet>' },
+    { command: 'duel', description: 'Start a Keynes bet arena (/duel <bits>)' },
     { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
     { command: 'quiz', description: 'Start a multi-round trivia quiz' },
     { command: 'quizleaderboard', description: 'View the quiz arena leaderboard' },
@@ -603,9 +807,11 @@ async function registerCommands() {
 
   const adminCommands = [
     { command: 'help', description: 'Display command manual & support' },
-    { command: 'bits', description: 'View your Bits wallet balance & rank' },
-    { command: 'rich', description: 'Global wealth ranking leaderboard' },
-    { command: 'johnmay', description: 'Start  Contest (0–100)' },
+    { command: 'bits', description: 'Check your Bits balance or inspect others' },
+    { command: 'give', description: 'Transfer Bits to another player (/give 50)' },
+    { command: 'rich', description: 'Wealth ranking leaderboard (Group & World)' },
+    { command: 'johnmay', description: 'Start Contest or /duel <bet>' },
+    { command: 'duel', description: 'Start a Keynes bet arena (/duel <bits>)' },
     { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
     { command: 'quiz', description: 'Start a multi-round trivia quiz' },
     { command: 'quizleaderboard', description: 'View the quiz arena leaderboard' },
@@ -619,9 +825,11 @@ async function registerCommands() {
 
   const groupCommands = [
     { command: 'help', description: 'Display command manual & support' },
-    { command: 'bits', description: 'View your Bits wallet balance & rank' },
-    { command: 'rich', description: 'Global wealth ranking leaderboard' },
-    { command: 'johnmay', description: 'Start  Contest (0–100)' },
+    { command: 'bits', description: 'Check your Bits balance or inspect others' },
+    { command: 'give', description: 'Transfer Bits to another player (/give 50)' },
+    { command: 'rich', description: 'Wealth ranking leaderboard (Group & World)' },
+    { command: 'johnmay', description: 'Start Contest or /duel <bet>' },
+    { command: 'duel', description: 'Start a Keynes bet arena (/duel <bits>)' },
     { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
     { command: 'quiz', description: 'Start a multi-round trivia quiz' },
     { command: 'quizleaderboard', description: 'View the quiz arena leaderboard' },

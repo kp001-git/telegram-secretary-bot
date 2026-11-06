@@ -179,11 +179,12 @@ export async function saveActiveKeynesGame(game) {
   try {
     await db.execute({
       sql: `
-        INSERT INTO active_keynes_games (game_id, chat_id, message_id, host_user_id, host_name, status, is_automated, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO active_keynes_games (game_id, chat_id, message_id, host_user_id, host_name, status, is_automated, bet_amount, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(game_id) DO UPDATE SET
           message_id = COALESCE(excluded.message_id, active_keynes_games.message_id),
-          status = excluded.status
+          status = excluded.status,
+          bet_amount = COALESCE(excluded.bet_amount, active_keynes_games.bet_amount)
       `,
       args: [
         String(game.gameId),
@@ -193,6 +194,7 @@ export async function saveActiveKeynesGame(game) {
         game.hostName || 'Host',
         game.status || 'open',
         game.isAutomated ? 1 : 0,
+        Number(game.betAmount || 0),
         game.createdAt || Date.now(),
       ],
     });
@@ -239,6 +241,7 @@ export async function getActiveKeynesGame(gameId) {
       hostName: r.host_name,
       status: r.status,
       isAutomated: Boolean(r.is_automated),
+      betAmount: Number(r.bet_amount || 0),
       createdAt: Number(r.created_at),
     };
   } catch (err) {
@@ -310,6 +313,7 @@ export async function getOpenKeynesGameForChat(chatId) {
       hostName: r.host_name,
       status: r.status,
       isAutomated: Boolean(r.is_automated),
+      betAmount: Number(r.bet_amount || 0),
       createdAt: Number(r.created_at),
     };
   } catch (err) {
@@ -329,6 +333,7 @@ export async function getAllOpenKeynesGames() {
       hostName: r.host_name,
       status: r.status,
       isAutomated: Boolean(r.is_automated),
+      betAmount: Number(r.bet_amount || 0),
       createdAt: Number(r.created_at),
     }));
   } catch (err) {
@@ -501,6 +506,30 @@ export async function addBits(userId, username, fullName, amount) {
 }
 
 /**
+ * Deduct Bits (⌬) atomically if user has sufficient balance.
+ * Returns true if deduction succeeded, false if insufficient balance.
+ */
+export async function deductBits(userId, amount) {
+  const numericAmount = Math.floor(Number(amount)) || 0;
+  if (numericAmount <= 0) return true;
+
+  try {
+    const res = await db.execute({
+      sql: `
+        UPDATE user_economy
+        SET bits = bits - ?, updated_at = CURRENT_TIMESTAMP
+        WHERE user_id = ? AND bits >= ?
+      `,
+      args: [numericAmount, Number(userId), numericAmount],
+    });
+    return res.rowsAffected > 0;
+  } catch (err) {
+    console.error(`[Economy] Failed to deduct Bits for user ${userId}:`, err.message);
+    return false;
+  }
+}
+
+/**
  * Fetch current user economy stats (bits, total_earned, rank).
  */
 export async function getUserEconomy(userId) {
@@ -549,10 +578,78 @@ export async function getUserEconomy(userId) {
 }
 
 /**
- * Get top economy players sorted by bits DESC.
+ * Find user by username or userId from economy / leaderboard records.
  */
-export async function getEconomyLeaderboard(limit = 10) {
+export async function findUserEconomy(identifier) {
+  if (!identifier) return null;
+  const cleanId = String(identifier).trim().replace(/^@/, '');
+
   try {
+    // If numeric, try by user_id first
+    if (/^\d+$/.test(cleanId)) {
+      const byId = await getUserEconomy(cleanId);
+      if (byId && byId.fullName && byId.fullName !== 'Player') {
+        return byId;
+      }
+    }
+
+    // Try by case-insensitive username match in user_economy
+    const res = await db.execute({
+      sql: 'SELECT user_id, username, full_name, bits, total_earned FROM user_economy WHERE LOWER(username) = LOWER(?) LIMIT 1',
+      args: [cleanId],
+    });
+
+    if (res.rows.length > 0) {
+      return await getUserEconomy(res.rows[0].user_id);
+    }
+
+    // Fallback: search keynes_leaderboard or quiz_leaderboard to discover user_id
+    const lbRes = await db.execute({
+      sql: `
+        SELECT user_id FROM keynes_leaderboard WHERE LOWER(username) = LOWER(?)
+        UNION
+        SELECT user_id FROM quiz_leaderboard WHERE LOWER(username) = LOWER(?)
+        LIMIT 1
+      `,
+      args: [cleanId, cleanId],
+    });
+
+    if (lbRes.rows.length > 0) {
+      return await getUserEconomy(lbRes.rows[0].user_id);
+    }
+
+    return null;
+  } catch (err) {
+    console.error(`[Economy] Error finding user economy for ${identifier}:`, err.message);
+    return null;
+  }
+}
+
+/**
+ * Get top economy players sorted by bits DESC.
+ * Supports group-scoped leaderboard if chatId is provided, or global.
+ */
+export async function getEconomyLeaderboard(limit = 10, chatId = null) {
+  try {
+    if (chatId) {
+      // Group leaderboard: filter users who have played games (Keynes or Quiz) in this group
+      const res = await db.execute({
+        sql: `
+          SELECT u.user_id, u.username, u.full_name, u.bits, u.total_earned
+          FROM user_economy u
+          WHERE u.user_id IN (
+            SELECT user_id FROM keynes_group_stats WHERE chat_id = ?
+            UNION
+            SELECT user_id FROM quiz_group_stats WHERE chat_id = ?
+          )
+          ORDER BY u.bits DESC, u.total_earned DESC
+          LIMIT ?
+        `,
+        args: [String(chatId), String(chatId), limit],
+      });
+      return res.rows;
+    }
+
     const res = await db.execute({
       sql: `
         SELECT user_id, username, full_name, bits, total_earned
