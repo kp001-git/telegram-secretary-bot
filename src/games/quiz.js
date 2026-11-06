@@ -71,6 +71,63 @@ function shuffle(array) {
   return arr;
 }
 
+/**
+ * Dynamically shuffle question options and calculate the new correct_option_id.
+ * Enforces strict Telegram limits:
+ * - Question: <= 300 chars (header + question <= 290 chars)
+ * - Options: 2 to 10 items, each <= 100 chars (truncated to <= 95 chars)
+ * - Explanation: <= 200 chars (truncated to <= 190 chars)
+ */
+export function prepareQuestionForPoll(q, roundNumber = 1) {
+  if (!q || !Array.isArray(q.options) || q.options.length < 2) {
+    return null;
+  }
+
+  // Identify original correct answer text
+  const originalCorrectIndex = typeof q.correctIndex === 'number' && q.correctIndex >= 0 && q.correctIndex < q.options.length
+    ? q.correctIndex
+    : 0;
+  const rawCorrectAnswer = q.options[originalCorrectIndex];
+
+  // Map each option with its original identity, then shuffle thoroughly
+  const indexedOptions = q.options.map((opt, idx) => ({
+    text: String(opt || '').trim(),
+    isCorrect: idx === originalCorrectIndex,
+  }));
+
+  const shuffledIndexed = shuffle(indexedOptions);
+  const newCorrectIndex = shuffledIndexed.findIndex((item) => item.isCorrect);
+
+  const cleanOptions = shuffledIndexed.map((item) => {
+    let t = item.text.replace(/\s+/g, ' ');
+    return t.length > 95 ? t.slice(0, 92) + '...' : t;
+  });
+
+  // Telegram poll question (including [Round X/3] prefix) must be <= 300 characters
+  const prefix = `[Round ${roundNumber}/3] `;
+  const maxQTextLen = 290 - prefix.length;
+  let cleanQText = String(q.question || '').trim().replace(/\s+/g, ' ');
+  if (cleanQText.length > maxQTextLen) {
+    cleanQText = cleanQText.slice(0, maxQTextLen - 3) + '...';
+  }
+  const fullPollQuestion = `${prefix}${cleanQText}`;
+
+  // Explanation: Telegram maximum is 200 characters
+  let cleanExplanation = q.explanation ? String(q.explanation).trim().replace(/\s+/g, ' ') : undefined;
+  if (cleanExplanation) {
+    if (cleanExplanation.length > 190) {
+      cleanExplanation = cleanExplanation.slice(0, 187) + '...';
+    }
+  }
+
+  return {
+    question: fullPollQuestion,
+    options: cleanOptions,
+    correctOptionId: newCorrectIndex >= 0 ? newCorrectIndex : 0,
+    explanation: cleanExplanation || undefined,
+  };
+}
+
 // ----------------- Curated Fallback Accountancy Bank -----------------
 const ACCOUNTANCY_FALLBACK_BANK = [
   {
@@ -449,29 +506,74 @@ async function runQuizMatch(game, api) {
   for (let roundIndex = 0; roundIndex < game.questions.length; roundIndex++) {
     if (game.status !== 'playing') break;
 
-    const q = game.questions[roundIndex];
-    game.currentRound = roundIndex + 1;
+    const roundNumber = roundIndex + 1;
+    let rawQ = game.questions[roundIndex];
+    game.currentRound = roundNumber;
+
+    // 1. Prepare and shuffle options dynamically
+    let pollPayload = prepareQuestionForPoll(rawQ, roundNumber);
+
+    // If initial payload fails validation, try a quick emergency fallback
+    if (!pollPayload) {
+      console.warn(`[Quiz Warning] Round ${roundNumber} question payload was invalid. Using emergency fallback.`);
+      const fallbackList = game.category === 'accountancy' ? ACCOUNTANCY_FALLBACK_BANK : MEDICAL_BANK;
+      rawQ = fallbackList[Math.floor(Math.random() * fallbackList.length)];
+      pollPayload = prepareQuestionForPoll(rawQ, roundNumber);
+    }
+
+    let pollMsg = null;
 
     try {
-      const pollMsg = await api.sendPoll(game.chatId, `[Round ${roundIndex + 1}/3] ${q.question}`, q.options, {
-        type: 'quiz',
-        is_anonymous: false, // CRITICAL: Allows receiving user details in poll_answer!
-        correct_option_id: q.correctIndex,
-        open_period: 20,     // Native 25-second countdown timer
-        explanation: q.explanation || 'Good job!',
+      pollMsg = await api.sendPoll(
+        game.chatId,
+        pollPayload.question,
+        pollPayload.options,
+        {
+          type: 'quiz',
+          is_anonymous: false, // CRITICAL: Allows receiving user details in poll_answer!
+          correct_option_id: pollPayload.correctOptionId,
+          open_period: 25,     // 25-second countdown timer
+          explanation: pollPayload.explanation || undefined,
+        }
+      );
+    } catch (err) {
+      console.error(`[Quiz Error] Failed to send question ${roundNumber} (Error: ${err.message}):`, {
+        question: pollPayload?.question,
+        options: pollPayload?.options,
       });
 
-      const pollId = pollMsg.poll?.id;
-      if (pollId) {
-        pollToGameMap.set(String(pollId), {
-          gameId: game.gameId,
-          roundIndex,
-          correctIndex: q.correctIndex,
-          chatId: game.chatId,
-        });
+      // Retry once with a bulletproof fallback question and no explanation
+      try {
+        const fallbackList = game.category === 'accountancy' ? ACCOUNTANCY_FALLBACK_BANK : MEDICAL_BANK;
+        const backupQ = fallbackList[roundIndex % fallbackList.length];
+        const backupPayload = prepareQuestionForPoll(backupQ, roundNumber);
+
+        pollMsg = await api.sendPoll(
+          game.chatId,
+          backupPayload.question,
+          backupPayload.options,
+          {
+            type: 'quiz',
+            is_anonymous: false,
+            correct_option_id: backupPayload.correctOptionId,
+            open_period: 25,
+          }
+        );
+        pollPayload = backupPayload;
+        console.log(`[Quiz] Successfully sent backup question for round ${roundNumber}.`);
+      } catch (retryErr) {
+        console.error(`[Quiz Fatal] Backup question also failed for round ${roundNumber}:`, retryErr.message);
       }
-    } catch (err) {
-      console.error(`Failed to dispatch Quiz poll in round ${roundIndex + 1}:`, err.message);
+    }
+
+    const pollId = pollMsg?.poll?.id;
+    if (pollId && pollPayload) {
+      pollToGameMap.set(String(pollId), {
+        gameId: game.gameId,
+        roundIndex,
+        correctIndex: pollPayload.correctOptionId, // Track the shuffled correct option ID!
+        chatId: game.chatId,
+      });
     }
 
     // Wait 25s (native timer) + 2s grace window before next round
