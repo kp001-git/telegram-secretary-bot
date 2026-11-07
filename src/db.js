@@ -131,6 +131,106 @@ await db.execute(`
   );
 `);
 
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS undercover_words (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    category TEXT NOT NULL,
+    word TEXT NOT NULL UNIQUE
+  );
+`);
+
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS undercover_stats (
+    user_id INTEGER NOT NULL,
+    chat_id INTEGER NOT NULL,
+    username TEXT,
+    full_name TEXT,
+    games_played INTEGER DEFAULT 0,
+    civilian_wins INTEGER DEFAULT 0,
+    imposter_wins INTEGER DEFAULT 0,
+    imposter_guesses INTEGER DEFAULT 0,
+    PRIMARY KEY (user_id, chat_id)
+  );
+`);
+
+// Pre-seed undercover words if empty
+async function seedUndercoverWords() {
+  try {
+    const countRes = await db.execute('SELECT COUNT(*) as cnt FROM undercover_words');
+    const cnt = Number(countRes.rows?.[0]?.cnt || 0);
+    if (cnt === 0) {
+      const initialWords = [
+        // Places
+        { category: 'Places', word: 'Airport' },
+        { category: 'Places', word: 'Hospital' },
+        { category: 'Places', word: 'Library' },
+        { category: 'Places', word: 'School' },
+        { category: 'Places', word: 'Subway' },
+        { category: 'Places', word: 'Cinema' },
+        { category: 'Places', word: 'Museum' },
+        { category: 'Places', word: 'Restaurant' },
+        { category: 'Places', word: 'Supermarket' },
+        { category: 'Places', word: 'Hotel' },
+        // Objects
+        { category: 'Objects', word: 'Guitar' },
+        { category: 'Objects', word: 'Telescope' },
+        { category: 'Objects', word: 'Headphones' },
+        { category: 'Objects', word: 'Umbrella' },
+        { category: 'Objects', word: 'Backpack' },
+        { category: 'Objects', word: 'Watch' },
+        { category: 'Objects', word: 'Mirror' },
+        { category: 'Objects', word: 'Camera' },
+        { category: 'Objects', word: 'Bicycle' },
+        { category: 'Objects', word: 'Flashlight' },
+        // Jobs
+        { category: 'Jobs', word: 'Doctor' },
+        { category: 'Jobs', word: 'Pilot' },
+        { category: 'Jobs', word: 'Firefighter' },
+        { category: 'Jobs', word: 'Chef' },
+        { category: 'Jobs', word: 'Detective' },
+        { category: 'Jobs', word: 'Astronaut' },
+        { category: 'Jobs', word: 'Teacher' },
+        { category: 'Jobs', word: 'Photographer' },
+        { category: 'Jobs', word: 'Scientist' },
+        { category: 'Jobs', word: 'Judge' },
+        // Animals
+        { category: 'Animals', word: 'Penguin' },
+        { category: 'Animals', word: 'Dolphin' },
+        { category: 'Animals', word: 'Elephant' },
+        { category: 'Animals', word: 'Kangaroo' },
+        { category: 'Animals', word: 'Chameleon' },
+        { category: 'Animals', word: 'Gorilla' },
+        { category: 'Animals', word: 'Flamingo' },
+        { category: 'Animals', word: 'Cheetah' },
+        { category: 'Animals', word: 'Octopus' },
+        { category: 'Animals', word: 'Eagle' },
+        // Food
+        { category: 'Food', word: 'Pizza' },
+        { category: 'Food', word: 'Sushi' },
+        { category: 'Food', word: 'Chocolate' },
+        { category: 'Food', word: 'Pancake' },
+        { category: 'Food', word: 'Hamburger' },
+        { category: 'Food', word: 'Ice Cream' },
+        { category: 'Food', word: 'Sandwich' },
+        { category: 'Food', word: 'Popcorn' },
+        { category: 'Food', word: 'Spaghetti' },
+        { category: 'Food', word: 'Cheesecake' },
+      ];
+
+      const batch = initialWords.map((item) => ({
+        sql: 'INSERT OR IGNORE INTO undercover_words (category, word) VALUES (?, ?)',
+        args: [item.category, item.word],
+      }));
+      await db.batch(batch, 'write');
+      console.log(`[Undercover DB] Seeded ${initialWords.length} undercover words.`);
+    }
+  } catch (err) {
+    console.error('[Undercover DB] Failed to seed words:', err.message);
+  }
+}
+
+seedUndercoverWords();
+
 // Safe column migration for existing user_economy tables
 try {
   await db.execute('ALTER TABLE user_economy ADD COLUMN last_daily_claim DATETIME DEFAULT NULL;');
@@ -916,7 +1016,99 @@ export async function getEconomyLeaderboard(limit = 10, chatId = null) {
   }
 }
 
-// ----------------- Word Seek (Wordle) Stats Architecture -----------------
+// ----------------- Undercover (Imposter / Spyfall) Database Helpers -----------------
+
+/**
+ * Fetch a random undercover word with category.
+ */
+export async function getRandomUndercoverWord() {
+  try {
+    const res = await db.execute('SELECT category, word FROM undercover_words ORDER BY RANDOM() LIMIT 1');
+    if (res.rows && res.rows.length > 0) {
+      return {
+        category: String(res.rows[0].category),
+        word: String(res.rows[0].word),
+      };
+    }
+  } catch (err) {
+    console.error('[Undercover DB] Failed to fetch random word:', err.message);
+  }
+  // Safe in-memory fallback
+  return { category: 'Places', word: 'Airport' };
+}
+
+/**
+ * Atomically record Undercover match results, stats, and Bits payouts.
+ */
+export async function recordUndercoverResult({ winners = [], losers = [], imposterId, guessedWord = false, chatId }) {
+  const statements = [];
+
+  // 1. Process Winners
+  for (const w of winners) {
+    const userId = Number(w.userId);
+    const isImposter = userId === Number(imposterId);
+    const username = w.username ? String(w.username).trim() : null;
+    const fullName = w.fullName || w.name || 'Player';
+    const rewardBits = isImposter ? 150 : 60;
+
+    statements.push({
+      sql: `
+        INSERT INTO undercover_stats (user_id, chat_id, username, full_name, games_played, civilian_wins, imposter_wins, imposter_guesses)
+        VALUES (?, ?, ?, ?, 1, ?, ?, ?)
+        ON CONFLICT(user_id, chat_id) DO UPDATE SET
+          username = COALESCE(excluded.username, undercover_stats.username),
+          full_name = excluded.full_name,
+          games_played = undercover_stats.games_played + 1,
+          civilian_wins = undercover_stats.civilian_wins + excluded.civilian_wins,
+          imposter_wins = undercover_stats.imposter_wins + excluded.imposter_wins,
+          imposter_guesses = undercover_stats.imposter_guesses + excluded.imposter_guesses
+      `,
+      args: [
+        userId,
+        String(chatId),
+        username,
+        fullName,
+        isImposter ? 0 : 1,
+        isImposter ? 1 : 0,
+        isImposter && guessedWord ? 1 : 0,
+      ],
+    });
+
+    // Credit Bits to winner
+    addBits(userId, username, fullName, rewardBits).catch((e) =>
+      console.error(`[Undercover DB] Failed to credit bits to winner ${userId}:`, e.message)
+    );
+  }
+
+  // 2. Process Losers
+  for (const l of losers) {
+    const userId = Number(l.userId);
+    const isImposter = userId === Number(imposterId);
+    const username = l.username ? String(l.username).trim() : null;
+    const fullName = l.fullName || l.name || 'Player';
+
+    statements.push({
+      sql: `
+        INSERT INTO undercover_stats (user_id, chat_id, username, full_name, games_played, civilian_wins, imposter_wins, imposter_guesses)
+        VALUES (?, ?, ?, ?, 1, 0, 0, 0)
+        ON CONFLICT(user_id, chat_id) DO UPDATE SET
+          username = COALESCE(excluded.username, undercover_stats.username),
+          full_name = excluded.full_name,
+          games_played = undercover_stats.games_played + 1
+      `,
+      args: [userId, String(chatId), username, fullName],
+    });
+  }
+
+  try {
+    if (statements.length > 0) {
+      await db.batch(statements, 'write');
+    }
+  } catch (err) {
+    console.error('[Undercover DB] Failed to record stats batch:', err.message);
+  }
+}
+
 
 /**
  * Atomically record points and wins for a user in Word Seek.

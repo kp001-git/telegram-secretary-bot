@@ -18,6 +18,12 @@ import { generateResponse, botMetrics } from './llm.js';
 import { keynesComposer, dropHourlyGames, restoreActiveGamesOnStartup } from './games/keynes.js';
 import { quizComposer } from './games/quiz.js';
 import { wordSeekComposer, handleWordSeekGuess } from './games/wordseek.js';
+import {
+  undercoverComposer,
+  handleUndercoverJoin,
+  handleUndercoverTurnMessage,
+  handleUndercoverImposterGuess,
+} from './games/undercover.js';
 
 if (!config.telegramToken || !config.groqApiKey) {
   console.error('Error: Missing TELEGRAM_BOT_TOKEN or GROQ_API_KEY in environment.');
@@ -191,6 +197,19 @@ function createAdminCommandHandler(handler) {
 // ----------------- Public Informational Commands -----------------
 
 async function executeStart(ctx) {
+  const text = (ctx.message?.text || '').trim();
+  const parts = text.split(/\s+/);
+  const startPayload = parts.length > 1 ? parts[1].trim() : '';
+
+  // Intercept Undercover deep-link joins: /start uc_join_<chatId>
+  if (startPayload.startsWith('uc_join_')) {
+    const targetChatId = startPayload.slice('uc_join_'.length).trim();
+    if (targetChatId) {
+      await handleUndercoverJoin(ctx, targetChatId);
+      return;
+    }
+  }
+
   const startText = [
     '👋 *Hey, I\'m Kael.*',
     'A 22-year-old observer of internet chaos and your personal AI companion.',
@@ -556,6 +575,7 @@ async function executeRich(ctx) {
 bot.use(keynesComposer);
 bot.use(quizComposer);
 bot.use(wordSeekComposer);
+bot.use(undercoverComposer);
 
 // Register Telegram command listeners
 bot.command('start', executeStart);
@@ -878,6 +898,17 @@ async function handleIncomingMessage(ctx, isBusiness = false) {
     if (isWordSeekGuess) return;
   }
 
+  // Intercept Undercover clue turn messages in groups or Imposter secret guesses in DMs
+  if (!isBusiness) {
+    if (isGroup) {
+      const isUndercoverTurn = await handleUndercoverTurnMessage(ctx);
+      if (isUndercoverTurn) return;
+    } else {
+      const isUndercoverGuess = await handleUndercoverImposterGuess(ctx);
+      if (isUndercoverGuess) return;
+    }
+  }
+
   // In direct messages (DMs), enforce channel force-join check for incoming AI conversation
   if (!isGroup && !isBusiness) {
     const userId = message.from?.id;
@@ -978,6 +1009,7 @@ async function registerCommandsWithRetry(retries = 3) {
         { command: 'bits', description: 'Check your Bits balance or inspect others' },
         { command: 'give', description: 'Transfer Bits to another player (/give 50)' },
         { command: 'rich', description: 'Wealth ranking leaderboard (Group & World)' },
+        { command: 'undercover', description: 'Start Undercover / Imposter game' },
         { command: 'new4', description: 'Start 4-letter Word Seek game' },
         { command: 'new5', description: 'Start 5-letter Word Seek game' },
         { command: 'new6', description: 'Start 6-letter Word Seek game' },
@@ -1019,6 +1051,7 @@ async function registerCommandsWithRetry(retries = 3) {
         { command: 'bits', description: 'Check your Bits balance or inspect others' },
         { command: 'give', description: 'Transfer Bits to another player (/give 50)' },
         { command: 'rich', description: 'Wealth ranking leaderboard (Group & World)' },
+        { command: 'undercover', description: 'Start Undercover / Imposter game' },
         { command: 'new4', description: 'Start 4-letter Word Seek game' },
         { command: 'new5', description: 'Start 5-letter Word Seek game' },
         { command: 'new6', description: 'Start 6-letter Word Seek game' },
@@ -1041,6 +1074,7 @@ async function registerCommandsWithRetry(retries = 3) {
         { command: 'bits', description: 'Check your Bits balance or inspect others' },
         { command: 'give', description: 'Transfer Bits to another player (/give 50)' },
         { command: 'rich', description: 'Wealth ranking leaderboard (Group & World)' },
+        { command: 'undercover', description: 'Start Undercover / Imposter game' },
         { command: 'new4', description: 'Start 4-letter Word Seek game' },
         { command: 'new5', description: 'Start 5-letter Word Seek game' },
         { command: 'new6', description: 'Start 6-letter Word Seek game' },
