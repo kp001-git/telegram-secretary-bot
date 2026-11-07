@@ -19,11 +19,17 @@ import { keynesComposer, dropHourlyGames, restoreActiveGamesOnStartup } from './
 import { quizComposer } from './games/quiz.js';
 import { wordSeekComposer, handleWordSeekGuess } from './games/wordseek.js';
 import {
+  imposterComposer,
+  handleImposterJoin,
+  handleImposterTurnMessage,
+  handleImposterGuess,
+  activeImposterGames,
+  // Backward compatibility aliases
   undercoverComposer,
   handleUndercoverJoin,
   handleUndercoverTurnMessage,
   handleUndercoverImposterGuess,
-} from './games/undercover.js';
+} from './games/imposter.js';
 
 if (!config.telegramToken || !config.groqApiKey) {
   console.error('Error: Missing TELEGRAM_BOT_TOKEN or GROQ_API_KEY in environment.');
@@ -201,11 +207,18 @@ async function executeStart(ctx) {
   const parts = text.split(/\s+/);
   const startPayload = parts.length > 1 ? parts[1].trim() : '';
 
-  // Intercept Undercover deep-link joins: /start uc_join_<chatId>
+  // Intercept Imposter deep-link joins: /start imp_join_<chatId> or /start uc_join_<chatId>
+  if (startPayload.startsWith('imp_join_')) {
+    const targetChatId = startPayload.slice('imp_join_'.length).trim();
+    if (targetChatId) {
+      await handleImposterJoin(ctx, targetChatId);
+      return;
+    }
+  }
   if (startPayload.startsWith('uc_join_')) {
     const targetChatId = startPayload.slice('uc_join_'.length).trim();
     if (targetChatId) {
-      await handleUndercoverJoin(ctx, targetChatId);
+      await handleImposterJoin(ctx, targetChatId);
       return;
     }
   }
@@ -575,7 +588,7 @@ async function executeRich(ctx) {
 bot.use(keynesComposer);
 bot.use(quizComposer);
 bot.use(wordSeekComposer);
-bot.use(undercoverComposer);
+bot.use(imposterComposer);
 
 // Register Telegram command listeners
 bot.command('start', executeStart);
@@ -898,14 +911,14 @@ async function handleIncomingMessage(ctx, isBusiness = false) {
     if (isWordSeekGuess) return;
   }
 
-  // Intercept Undercover clue turn messages in groups or Imposter secret guesses in DMs
+  // Intercept Imposter clue turn messages in groups or Imposter secret guesses in DMs
   if (!isBusiness) {
     if (isGroup) {
-      const isUndercoverTurn = await handleUndercoverTurnMessage(ctx);
-      if (isUndercoverTurn) return;
+      const isImposterTurn = await handleImposterTurnMessage(ctx);
+      if (isImposterTurn) return;
     } else {
-      const isUndercoverGuess = await handleUndercoverImposterGuess(ctx);
-      if (isUndercoverGuess) return;
+      const isImposterGuess = await handleImposterGuess(ctx);
+      if (isImposterGuess) return;
     }
   }
 
@@ -1004,23 +1017,23 @@ async function registerCommandsWithRetry(retries = 3) {
     try {
       const defaultCommands = [
         { command: 'start', description: 'Overview and welcome intro' },
-        { command: 'daily', description: 'Claim 500 Bits daily reward (24h cooldown)' },
-        { command: 'help', description: 'Display command manual & support' },
-        { command: 'bits', description: 'Check your Bits balance or inspect others' },
-        { command: 'give', description: 'Transfer Bits to another player (/give 50)' },
-        { command: 'rich', description: 'Wealth ranking leaderboard (Group & World)' },
-        { command: 'imposter', description: 'Start Imposter / Secret word mystery game' },
-        { command: 'new4', description: 'Start 4-letter Word Seek game' },
-        { command: 'new5', description: 'Start 5-letter Word Seek game' },
-        { command: 'new6', description: 'Start 6-letter Word Seek game' },
-        { command: 'seeklb', description: 'Word Seek points & wins leaderboard' },
-        { command: 'johnmay', description: 'Start Contest or /duel <bet>' },
-        { command: 'duel', description: 'Start a Keynes bet arena (/duel <bits>)' },
-        { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
-        { command: 'quiz', description: 'Start a multi-round trivia quiz' },
-        { command: 'quizleaderboard', description: 'View the quiz arena leaderboard' },
-        { command: 'about', description: 'About Kael and developer credits' },
-        { command: 'status', description: 'System diagnostics & health' },
+        { command: 'daily', description: 'Claim daily reward' },
+        { command: 'help', description: 'Command manual and info' },
+        { command: 'bits', description: 'Check Bits balance' },
+        { command: 'give', description: 'Transfer Bits to another player' },
+        { command: 'rich', description: 'Wealth ranking leaderboard' },
+        { command: 'imposter', description: 'Start an Imposter match' },
+        { command: 'new4', description: 'Start 4-letter Word Seek match' },
+        { command: 'new5', description: 'Start 5-letter Word Seek match' },
+        { command: 'new6', description: 'Start 6-letter Word Seek match' },
+        { command: 'seeklb', description: 'Word Seek leaderboard' },
+        { command: 'johnmay', description: 'Start Keynesian contest or /duel' },
+        { command: 'duel', description: 'Start a Keynes bet arena' },
+        { command: 'johnmayleaderboard', description: 'Keynes contest leaderboard' },
+        { command: 'quiz', description: 'Start trivia quiz' },
+        { command: 'quizleaderboard', description: 'Quiz leaderboard' },
+        { command: 'about', description: 'About Kael and credits' },
+        { command: 'status', description: 'System diagnostics and health' },
         { command: 'mute', description: 'Pause auto-responses for 30m' },
         { command: 'unmute', description: 'Resume auto-responses immediately' },
         { command: 'toggle', description: 'Toggle 1-hour auto-response mute' },
@@ -1029,61 +1042,61 @@ async function registerCommandsWithRetry(retries = 3) {
 
       const privateCommands = [
         { command: 'start', description: 'Overview and welcome intro' },
-        { command: 'daily', description: 'Claim 500 Bits daily bonus (+500 ⌬)' },
-        { command: 'help', description: 'Display command manual & support' },
-        { command: 'bits', description: 'Check your Bits balance or inspect others' },
-        { command: 'give', description: 'Transfer Bits to another player (/give 50)' },
-        { command: 'rich', description: 'Wealth ranking leaderboard (Group & World)' },
-        { command: 'new4', description: 'Start 4-letter Word Seek game' },
-        { command: 'new5', description: 'Start 5-letter Word Seek game' },
-        { command: 'new6', description: 'Start 6-letter Word Seek game' },
-        { command: 'seeklb', description: 'Word Seek points & wins leaderboard' },
-        { command: 'quiz', description: 'Start a multi-round trivia quiz' },
-        { command: 'quizleaderboard', description: 'View the quiz arena leaderboard' },
-        { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
-        { command: 'about', description: 'About Kael and developer credits' },
-        { command: 'status', description: 'System diagnostics & health' },
+        { command: 'daily', description: 'Claim daily reward' },
+        { command: 'help', description: 'Command manual and info' },
+        { command: 'bits', description: 'Check Bits balance' },
+        { command: 'give', description: 'Transfer Bits to another player' },
+        { command: 'rich', description: 'Wealth ranking leaderboard' },
+        { command: 'new4', description: 'Start 4-letter Word Seek match' },
+        { command: 'new5', description: 'Start 5-letter Word Seek match' },
+        { command: 'new6', description: 'Start 6-letter Word Seek match' },
+        { command: 'seeklb', description: 'Word Seek leaderboard' },
+        { command: 'quiz', description: 'Start trivia quiz' },
+        { command: 'quizleaderboard', description: 'Quiz leaderboard' },
+        { command: 'johnmayleaderboard', description: 'Keynes contest leaderboard' },
+        { command: 'about', description: 'About Kael and credits' },
+        { command: 'status', description: 'System diagnostics and health' },
         { command: 'clear', description: 'Wipe chat memory' },
       ];
 
       const adminCommands = [
-        { command: 'help', description: 'Display command manual & support' },
-        { command: 'bits', description: 'Check your Bits balance or inspect others' },
-        { command: 'give', description: 'Transfer Bits to another player (/give 50)' },
-        { command: 'rich', description: 'Wealth ranking leaderboard (Group & World)' },
-        { command: 'imposter', description: 'Start Imposter / Secret word mystery game' },
-        { command: 'new4', description: 'Start 4-letter Word Seek game' },
-        { command: 'new5', description: 'Start 5-letter Word Seek game' },
-        { command: 'new6', description: 'Start 6-letter Word Seek game' },
-        { command: 'seeklb', description: 'Word Seek points & wins leaderboard' },
-        { command: 'johnmay', description: 'Start Contest or /duel <bet>' },
-        { command: 'duel', description: 'Start a Keynes bet arena (/duel <bits>)' },
-        { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
-        { command: 'quiz', description: 'Start a multi-round trivia quiz' },
-        { command: 'quizleaderboard', description: 'View the quiz arena leaderboard' },
-        { command: 'status', description: 'System diagnostics & health' },
+        { command: 'help', description: 'Command manual and info' },
+        { command: 'bits', description: 'Check Bits balance' },
+        { command: 'give', description: 'Transfer Bits to another player' },
+        { command: 'rich', description: 'Wealth ranking leaderboard' },
+        { command: 'imposter', description: 'Start an Imposter match' },
+        { command: 'new4', description: 'Start 4-letter Word Seek match' },
+        { command: 'new5', description: 'Start 5-letter Word Seek match' },
+        { command: 'new6', description: 'Start 6-letter Word Seek match' },
+        { command: 'seeklb', description: 'Word Seek leaderboard' },
+        { command: 'johnmay', description: 'Start Keynesian contest or /duel' },
+        { command: 'duel', description: 'Start a Keynes bet arena' },
+        { command: 'johnmayleaderboard', description: 'Keynes contest leaderboard' },
+        { command: 'quiz', description: 'Start trivia quiz' },
+        { command: 'quizleaderboard', description: 'Quiz leaderboard' },
+        { command: 'status', description: 'System diagnostics and health' },
         { command: 'mute', description: 'Pause auto-responses for 30m' },
         { command: 'unmute', description: 'Resume auto-responses immediately' },
         { command: 'toggle', description: 'Toggle 1-hour auto-response mute' },
         { command: 'clear', description: 'Wipe chat memory' },
-        { command: 'about', description: 'About Kael and developer credits' },
+        { command: 'about', description: 'About Kael and credits' },
       ];
 
       const groupCommands = [
-        { command: 'help', description: 'Display command manual & support' },
-        { command: 'bits', description: 'Check your Bits balance or inspect others' },
-        { command: 'give', description: 'Transfer Bits to another player (/give 50)' },
-        { command: 'rich', description: 'Wealth ranking leaderboard (Group & World)' },
-        { command: 'imposter', description: 'Start Imposter / Secret word mystery game' },
-        { command: 'new4', description: 'Start 4-letter Word Seek game' },
-        { command: 'new5', description: 'Start 5-letter Word Seek game' },
-        { command: 'new6', description: 'Start 6-letter Word Seek game' },
-        { command: 'seeklb', description: 'Word Seek points & wins leaderboard' },
-        { command: 'johnmay', description: 'Start Contest or /duel <bet>' },
-        { command: 'duel', description: 'Start a Keynes bet arena (/duel <bits>)' },
-        { command: 'johnmayleaderboard', description: 'Contest leaderboard' },
-        { command: 'quiz', description: 'Start a multi-round trivia quiz' },
-        { command: 'quizleaderboard', description: 'View the quiz arena leaderboard' },
+        { command: 'help', description: 'Command manual and info' },
+        { command: 'bits', description: 'Check Bits balance' },
+        { command: 'give', description: 'Transfer Bits to another player' },
+        { command: 'rich', description: 'Wealth ranking leaderboard' },
+        { command: 'imposter', description: 'Start an Imposter match' },
+        { command: 'new4', description: 'Start 4-letter Word Seek match' },
+        { command: 'new5', description: 'Start 5-letter Word Seek match' },
+        { command: 'new6', description: 'Start 6-letter Word Seek match' },
+        { command: 'seeklb', description: 'Word Seek leaderboard' },
+        { command: 'johnmay', description: 'Start Keynesian contest or /duel' },
+        { command: 'duel', description: 'Start a Keynes bet arena' },
+        { command: 'johnmayleaderboard', description: 'Keynes contest leaderboard' },
+        { command: 'quiz', description: 'Start trivia quiz' },
+        { command: 'quizleaderboard', description: 'Quiz leaderboard' },
       ];
 
       await bot.api.setMyCommands(defaultCommands, {

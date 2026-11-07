@@ -271,19 +271,18 @@ function renderWordSeekCard(session) {
   const recentGuesses = session.history.slice(-6);
   const historyLines = recentGuesses.length > 0
     ? recentGuesses.map((h) => `<code>${h.guess}</code>  ${h.feedback}  <i>(${escapeHtml(h.playerName)})</i>`).join('\n')
-    : '<i>No guesses yet. Send a ' + session.length + '-letter word to guess!</i>';
+    : 'No guesses yet. Send a ' + session.length + '-letter word to guess.';
 
   return [
-    `✦ <b>WORD SEEK</b> (${session.length} Letters)`,
-    '<blockquote>',
-    `<b>Status:</b> Active (${session.guessCount}/30 guesses)`,
-    `<b>Word Length:</b> <b>${session.length}</b> letters`,
+    `<b>Word Seek</b> (${session.length} Letters)`,
+    '━━━━━━━━━━━━━━━━━━━━',
+    `Status: Active (${session.guessCount}/30 guesses)`,
+    `Word Length: ${session.length} letters`,
     '',
-    '<b>Recent Guesses:</b>',
+    'Recent Guesses:',
     historyLines,
-    '',
-    '🟩 Correct Spot  🟦 Wrong Spot  ⬛ Not In Word',
-    '</blockquote>',
+    '━━━━━━━━━━━━━━━━━━━━',
+    '🟩 Correct spot  🟦 Wrong spot  ⬛ Not in word',
     '',
     DEV_FOOTER,
   ].join('\n');
@@ -298,43 +297,35 @@ async function renderWordSeekLeaderboard(chatId, type = 'group') {
   const rows = await getWordSeekLeaderboard(chatId, type);
 
   const keyboard = new InlineKeyboard()
-    .text(isGroup ? '• 👥 Group •' : '👥 Group', `wslb:group:${chatId || 'global'}`)
-    .text(!isGroup ? '• 🌍 World •' : '🌍 World', `wslb:world:${chatId || 'global'}`);
+    .text(isGroup ? '• Group •' : 'Group', `wslb:group:${chatId || 'global'}`)
+    .text(!isGroup ? '• World •' : 'World', `wslb:world:${chatId || 'global'}`);
 
   if (!rows || rows.length === 0) {
     const emptyText = [
-      `<blockquote>`,
-      `🏆 <b>WORD SEEK LEADERBOARD — ${scopeLabel}</b>`,
-      '━━━━━━━━━━━━━━━━━━━━━',
-      `No Word Seek games recorded in this ${isGroup ? 'group' : 'board'} yet.`,
-      `Start one with /new4, /new5, or /new6!`,
-      '━━━━━━━━━━━━━━━━━━━━━',
-      `</blockquote>`,
-      '',
+      `<b>Word Seek Leaderboard — ${scopeLabel}</b>`,
+      '━━━━━━━━━━━━━━━━━━━━',
+      `No games recorded in this ${isGroup ? 'group' : 'board'} yet.`,
+      'Start one with /new4, /new5, or /new6.',
+      '━━━━━━━━━━━━━━━━━━━━',
       DEV_FOOTER,
     ].join('\n');
     return { text: emptyText, keyboard };
   }
 
-  const medals = ['🥇', '🥈', '🥉'];
   const lines = rows.map((r, i) => {
-    const medal = medals[i] ? `${medals[i]} ` : `${i + 1}. `;
     const name = r.full_name || (r.username ? `@${r.username}` : 'Player');
     const uLink = userLink(r.user_id, name);
     const pts = Number(r.points || 0).toLocaleString();
     const wins = Number(r.wins || 0);
     const winWord = wins === 1 ? 'win' : 'wins';
-    return `${medal}<b>${uLink}</b> — ${pts} pts (${wins} ${winWord})`;
+    return `${i + 1}. <b>${uLink}</b> — ${pts} pts (${wins} ${winWord})`;
   });
 
   const cardText = [
-    `<blockquote>`,
-    `🏆 <b>WORD SEEK LEADERBOARD — ${scopeLabel}</b>`,
-    '━━━━━━━━━━━━━━━━━━━━━',
+    `<b>Word Seek Leaderboard — ${scopeLabel}</b>`,
+    '━━━━━━━━━━━━━━━━━━━━',
     lines.join('\n'),
-    '━━━━━━━━━━━━━━━━━━━━━',
-    `</blockquote>`,
-    '',
+    '━━━━━━━━━━━━━━━━━━━━',
     DEV_FOOTER,
   ].join('\n');
 
@@ -348,7 +339,7 @@ export async function startWordSeekGame(ctx, length = 5) {
   const chatId = String(ctx.chat.id);
 
   if (activeWordGames.has(chatId)) {
-    await ctx.reply('⚠️ There is already an active Word Seek game in this chat! Guess the word or finish it first.', {
+    await ctx.reply('A Word Seek game is already active in this chat. Guess the word to finish it.', {
       reply_parameters: { message_id: ctx.message?.message_id },
     });
     return;
@@ -411,7 +402,7 @@ export async function handleWordSeekGuess(ctx) {
 
   // 1. Duplicate Guess Check
   if (session.guessedWords.has(guess)) {
-    await ctx.reply(`⚠️ <b>${escapeHtml(guess)}</b> has already been guessed in this round!`, {
+    await ctx.reply(`<b>${escapeHtml(guess)}</b> has already been guessed in this round.`, {
       parse_mode: 'HTML',
       reply_parameters: { message_id: message.message_id },
     });
@@ -420,7 +411,7 @@ export async function handleWordSeekGuess(ctx) {
 
   // 2. Recognized English Dictionary Validation
   if (!isValidEnglishWord(guess, session.length)) {
-    await ctx.reply(`⚠️ <b>${escapeHtml(guess)}</b> is not a recognized English word! (Guess not counted)`, {
+    await ctx.reply(`<b>${escapeHtml(guess)}</b> is not a recognized English word.`, {
       parse_mode: 'HTML',
       reply_parameters: { message_id: message.message_id },
     });
@@ -457,15 +448,11 @@ export async function handleWordSeekGuess(ctx) {
     await addBits(userId, username, fullName, bitsAwarded);
 
     const winCard = [
-      '<blockquote>',
-      '🎉 <b>Congrats! You guessed it correctly!</b>',
-      `Correct Word: <b>${session.targetWord}</b>`,
-      `Guesses Used: <b>${session.guessCount}/30</b>`,
-      `Points: <b>+${points} pts</b> added to leaderboard!`,
-      `Reward: <b>+${bitsAwarded} ⌬ Bits</b>`,
-      '</blockquote>',
+      `<b>Correct word:</b> ${session.targetWord}`,
+      `Guesses: ${session.guessCount}/30`,
+      `Score: +${points} pts | Reward: +${bitsAwarded} ⌬ Bits`,
       '',
-      'Start another with /new4, /new5, or /new6',
+      'Next round: /new4, /new5, or /new6',
       '',
       DEV_FOOTER,
     ].join('\n');
@@ -484,13 +471,11 @@ export async function handleWordSeekGuess(ctx) {
     activeWordGames.delete(chatId);
 
     const lossCard = [
-      '<blockquote>',
-      '💀 <b>Game Over!</b> Reached max 30/30 guesses.',
-      `The correct word was: <b>${session.targetWord}</b>`,
-      'Better luck next time!',
-      '</blockquote>',
+      '<b>Game Over</b>',
+      `Correct word was: ${session.targetWord}`,
+      '30/30 guesses used.',
       '',
-      'Start another with /new4, /new5, or /new6',
+      'Next round: /new4, /new5, or /new6',
       '',
       DEV_FOOTER,
     ].join('\n');
@@ -507,7 +492,7 @@ export async function handleWordSeekGuess(ctx) {
   // 3. In-Progress Guess: Reply with feedback line and latest count
   const guessFeedbackReply = [
     `<code>${guess}</code>  ${feedback}`,
-    `<blockquote><b>${session.guessCount}/30</b> guesses used.</blockquote>`,
+    `${session.guessCount}/30 guesses used.`,
   ].join('\n');
 
   await ctx.reply(guessFeedbackReply, {

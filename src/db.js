@@ -132,7 +132,7 @@ await db.execute(`
 `);
 
 await db.execute(`
-  CREATE TABLE IF NOT EXISTS undercover_words (
+  CREATE TABLE IF NOT EXISTS imposter_words (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     category TEXT NOT NULL,
     word TEXT NOT NULL UNIQUE
@@ -140,7 +140,7 @@ await db.execute(`
 `);
 
 await db.execute(`
-  CREATE TABLE IF NOT EXISTS undercover_stats (
+  CREATE TABLE IF NOT EXISTS imposter_stats (
     user_id INTEGER NOT NULL,
     chat_id INTEGER NOT NULL,
     username TEXT,
@@ -153,10 +153,17 @@ await db.execute(`
   );
 `);
 
-// Pre-seed undercover words if empty
-async function seedUndercoverWords() {
+// Pre-seed imposter words if empty (migrating from undercover_words if present)
+async function seedImposterWords() {
   try {
-    const countRes = await db.execute('SELECT COUNT(*) as cnt FROM undercover_words');
+    try {
+      await db.execute(`
+        INSERT OR IGNORE INTO imposter_words (category, word)
+        SELECT category, word FROM undercover_words
+      `);
+    } catch {}
+
+    const countRes = await db.execute('SELECT COUNT(*) as cnt FROM imposter_words');
     const cnt = Number(countRes.rows?.[0]?.cnt || 0);
     if (cnt === 0) {
       const initialWords = [
@@ -218,18 +225,18 @@ async function seedUndercoverWords() {
       ];
 
       const batch = initialWords.map((item) => ({
-        sql: 'INSERT OR IGNORE INTO undercover_words (category, word) VALUES (?, ?)',
+        sql: 'INSERT OR IGNORE INTO imposter_words (category, word) VALUES (?, ?)',
         args: [item.category, item.word],
       }));
       await db.batch(batch, 'write');
-      console.log(`[Undercover DB] Seeded ${initialWords.length} undercover words.`);
+      console.log(`[Imposter DB] Seeded ${initialWords.length} imposter words.`);
     }
   } catch (err) {
-    console.error('[Undercover DB] Failed to seed words:', err.message);
+    console.error('[Imposter DB] Failed to seed words:', err.message);
   }
 }
 
-seedUndercoverWords();
+seedImposterWords();
 
 // Safe column migration for existing user_economy tables
 try {
@@ -1016,14 +1023,14 @@ export async function getEconomyLeaderboard(limit = 10, chatId = null) {
   }
 }
 
-// ----------------- Undercover (Imposter / Spyfall) Database Helpers -----------------
+// ----------------- Imposter Database Helpers -----------------
 
 /**
- * Fetch a random undercover word with category.
+ * Fetch a random imposter word with category.
  */
-export async function getRandomUndercoverWord() {
+export async function getRandomImposterWord() {
   try {
-    const res = await db.execute('SELECT category, word FROM undercover_words ORDER BY RANDOM() LIMIT 1');
+    const res = await db.execute('SELECT category, word FROM imposter_words ORDER BY RANDOM() LIMIT 1');
     if (res.rows && res.rows.length > 0) {
       return {
         category: String(res.rows[0].category),
@@ -1031,17 +1038,20 @@ export async function getRandomUndercoverWord() {
       };
     }
   } catch (err) {
-    console.error('[Undercover DB] Failed to fetch random word:', err.message);
+    console.error('[Imposter DB] Failed to fetch random word:', err.message);
   }
   // Safe in-memory fallback
   return { category: 'Places', word: 'Airport' };
 }
 
+// Backward compatibility alias
+export const getRandomUndercoverWord = getRandomImposterWord;
+
 /**
- * Atomically record Undercover match results, stats, and Bits payouts.
+ * Atomically record Imposter match results, stats, and Bits payouts.
  * Supports pot distribution among winners.
  */
-export async function recordUndercoverResult({ winners = [], losers = [], imposterIds = [], guessedWord = false, chatId, payoutPerWinner = 0 }) {
+export async function recordImposterResult({ winners = [], losers = [], imposterIds = [], guessedWord = false, chatId, payoutPerWinner = 0 }) {
   const statements = [];
   const imposterSet = new Set((Array.isArray(imposterIds) ? imposterIds : [imposterIds]).map(Number));
 
@@ -1055,15 +1065,15 @@ export async function recordUndercoverResult({ winners = [], losers = [], impost
 
     statements.push({
       sql: `
-        INSERT INTO undercover_stats (user_id, chat_id, username, full_name, games_played, civilian_wins, imposter_wins, imposter_guesses)
+        INSERT INTO imposter_stats (user_id, chat_id, username, full_name, games_played, civilian_wins, imposter_wins, imposter_guesses)
         VALUES (?, ?, ?, ?, 1, ?, ?, ?)
         ON CONFLICT(user_id, chat_id) DO UPDATE SET
-          username = COALESCE(excluded.username, undercover_stats.username),
+          username = COALESCE(excluded.username, imposter_stats.username),
           full_name = excluded.full_name,
-          games_played = undercover_stats.games_played + 1,
-          civilian_wins = undercover_stats.civilian_wins + excluded.civilian_wins,
-          imposter_wins = undercover_stats.imposter_wins + excluded.imposter_wins,
-          imposter_guesses = undercover_stats.imposter_guesses + excluded.imposter_guesses
+          games_played = imposter_stats.games_played + 1,
+          civilian_wins = imposter_stats.civilian_wins + excluded.civilian_wins,
+          imposter_wins = imposter_stats.imposter_wins + excluded.imposter_wins,
+          imposter_guesses = imposter_stats.imposter_guesses + excluded.imposter_guesses
       `,
       args: [
         userId,
@@ -1078,7 +1088,7 @@ export async function recordUndercoverResult({ winners = [], losers = [], impost
 
     // Credit Bits to winner
     addBits(userId, username, fullName, rewardBits).catch((e) =>
-      console.error(`[Undercover DB] Failed to credit bits to winner ${userId}:`, e.message)
+      console.error(`[Imposter DB] Failed to credit bits to winner ${userId}:`, e.message)
     );
   }
 
@@ -1091,12 +1101,12 @@ export async function recordUndercoverResult({ winners = [], losers = [], impost
 
     statements.push({
       sql: `
-        INSERT INTO undercover_stats (user_id, chat_id, username, full_name, games_played, civilian_wins, imposter_wins, imposter_guesses)
+        INSERT INTO imposter_stats (user_id, chat_id, username, full_name, games_played, civilian_wins, imposter_wins, imposter_guesses)
         VALUES (?, ?, ?, ?, 1, 0, 0, 0)
         ON CONFLICT(user_id, chat_id) DO UPDATE SET
-          username = COALESCE(excluded.username, undercover_stats.username),
+          username = COALESCE(excluded.username, imposter_stats.username),
           full_name = excluded.full_name,
-          games_played = undercover_stats.games_played + 1
+          games_played = imposter_stats.games_played + 1
       `,
       args: [userId, String(chatId), username, fullName],
     });
@@ -1107,9 +1117,12 @@ export async function recordUndercoverResult({ winners = [], losers = [], impost
       await db.batch(statements, 'write');
     }
   } catch (err) {
-    console.error('[Undercover DB] Failed to record stats batch:', err.message);
+    console.error('[Imposter DB] Failed to record stats batch:', err.message);
   }
 }
+
+// Backward compatibility alias
+export const recordUndercoverResult = recordImposterResult;
 
 
 /**
