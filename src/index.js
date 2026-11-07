@@ -134,6 +134,14 @@ async function sendReply(ctx, text, options = {}) {
 
   const replyOptions = { ...options };
 
+  // If text contains the developer footer link or URLs, default link_preview_options to disabled unless explicitly set
+  if (replyOptions.link_preview_options === undefined && replyOptions.disable_web_page_preview === undefined) {
+    if (typeof text === 'string' && (text.includes('souldumpp') || text.includes(DEV_FOOTER))) {
+      replyOptions.link_preview_options = { is_disabled: true };
+      replyOptions.disable_web_page_preview = true;
+    }
+  }
+
   if (ctx.businessMessage?.business_connection_id) {
     replyOptions.business_connection_id = ctx.businessMessage.business_connection_id;
   }
@@ -235,53 +243,57 @@ async function executeStart(ctx) {
     'Type /help to view all available commands and features.',
   ].join('\n');
 
-  await sendReply(ctx, startText, { parse_mode: 'HTML' });
+  await sendReply(ctx, startText, {
+    parse_mode: 'HTML',
+    link_preview_options: { is_disabled: true },
+  });
 }
 
 async function executeAbout(ctx) {
   const aboutText = [
     '<b>About Kael</b>',
-    '───────────────────────────────',
-    'Kael is an internet-native companion and group assistant powered by Groq high-speed inference, Tavily search, and persistent LibSQL memory.',
+    '─────────────────────────────',
+    'An internet-native companion designed for group chats.',
     '',
-    '<b>Personality:</b> Witty, nonchalant, analytical.',
-    '<b>Capabilities:</b> Real-time search, interactive group games, and persistent conversation memory.',
+    'Built to run interactive social games, keep track of chat history, search the web in real time, and keep conversations engaging without getting in the way.',
     '',
     DEV_FOOTER,
   ].join('\n');
 
-  await sendReply(ctx, aboutText, { parse_mode: 'HTML' });
+  await sendReply(ctx, aboutText, {
+    parse_mode: 'HTML',
+    link_preview_options: { is_disabled: true },
+  });
 }
 
 async function executeHelp(ctx) {
   const helpText = [
-    '<b>Kael Help & Manual</b>',
-    '───────────────────────────────',
-    '<b>General:</b>',
-    '• /start — Overview and welcome intro',
-    '• /about — System architecture and tech stack',
-    '• /help — Command manual',
-    '• /bits — View balance and rank',
-    '• /give — Transfer Bits to another player',
-    '• /rich — Top Bits leaderboard',
+    '<b>COMMAND DIRECTORY</b>',
+    '─────────────────────────────',
+    '<b>GAMES</b>',
+    '• /imposter ── Social deduction lobby (3+ players)',
+    '• /new4 · /new5 · /new6 ── Word Seek arenas',
+    '• /johnmay ── Keynesian average arena',
+    '• /quiz ── Multi-round trivia arena',
     '',
-    '<b>Games:</b>',
-    '• /imposter — Start an Imposter match',
-    '• /new4, /new5, /new6 — Word Seek matches',
-    '• /seeklb — Word Seek leaderboard',
-    '• /johnmay — Keynesian contest arena',
-    '• /duel — 1v1 Keynes wager duel',
-    '• /quiz — Trivia contest arena',
+    '<b>ECONOMY</b>',
+    '• /bits ── Check wallet & standing',
+    '• /give &lt;user&gt; &lt;amount&gt; ── Send currency',
+    '• /rich ── Wealth leaderboard',
+    '• /daily ── Claim 24-hour bonus',
     '',
-    '<b>Admin Controls:</b>',
-    '• /mute, /unmute — Group auto-response controls',
-    '• /toggle — Toggle 1-hour quiet mode',
-    '• /clear — Reset chat context',
+    '<b>ADMIN CONTROLS</b>',
+    '• /mute · /unmute ── Manage auto-responses',
+    '• /toggle ── 1-hour quiet mode',
+    '• /clear ── Reset conversation context',
     '',
     DEV_FOOTER,
   ].join('\n');
 
-  await sendReply(ctx, helpText, { parse_mode: 'HTML' });
+  await sendReply(ctx, helpText, {
+    parse_mode: 'HTML',
+    link_preview_options: { is_disabled: true },
+  });
 }
 
 // ----------------- Admin Management Commands -----------------
@@ -321,7 +333,10 @@ async function executeStatus(ctx) {
     DEV_FOOTER,
   ].join('\n');
 
-  await sendReply(ctx, statusCard, { parse_mode: 'HTML' });
+  await sendReply(ctx, statusCard, {
+    parse_mode: 'HTML',
+    link_preview_options: { is_disabled: true },
+  });
 }
 
 async function executeMute(ctx) {
