@@ -21,6 +21,8 @@ import { wordSeekComposer, handleWordSeekGuess } from './games/wordseek.js';
 import {
   imposterComposer,
   handleImposterJoin,
+  handleImposterRoleView,
+  handleImposterVoteView,
   handleImposterTurnMessage,
   handleImposterGuess,
   activeImposterGames,
@@ -217,7 +219,7 @@ async function executeStart(ctx) {
   const parts = text.split(/\s+/);
   const startPayload = parts.length > 1 ? parts[1].trim() : '';
 
-  // Intercept Imposter deep-link joins: /start imp_join_<chatId> or /start uc_join_<chatId>
+  // Intercept Imposter deep-link joins and views
   if (startPayload.startsWith('imp_join_')) {
     const targetChatId = startPayload.slice('imp_join_'.length).trim();
     if (targetChatId) {
@@ -229,6 +231,20 @@ async function executeStart(ctx) {
     const targetChatId = startPayload.slice('uc_join_'.length).trim();
     if (targetChatId) {
       await handleImposterJoin(ctx, targetChatId);
+      return;
+    }
+  }
+  if (startPayload.startsWith('imp_view_')) {
+    const gameId = startPayload.slice('imp_view_'.length).trim();
+    if (gameId) {
+      await handleImposterRoleView(ctx, gameId);
+      return;
+    }
+  }
+  if (startPayload.startsWith('imp_vote_')) {
+    const gameId = startPayload.slice('imp_vote_'.length).trim();
+    if (gameId) {
+      await handleImposterVoteView(ctx, gameId);
       return;
     }
   }
@@ -716,12 +732,17 @@ bot.use(async (ctx, next) => {
     return next();
   }
 
-  // 3. Allow game join deep links to execute without friction
+  // 3. Allow game join & interaction deep links to execute without friction
   const text = (ctx.message?.text || '').trim();
   if (text.startsWith('/start')) {
     const parts = text.split(/\s+/);
     const payload = parts.length > 1 ? parts[1].trim() : '';
-    if (payload.startsWith('imp_join_') || payload.startsWith('uc_join_')) {
+    if (
+      payload.startsWith('imp_join_') ||
+      payload.startsWith('uc_join_') ||
+      payload.startsWith('imp_view_') ||
+      payload.startsWith('imp_vote_')
+    ) {
       return next();
     }
   }

@@ -77,12 +77,13 @@ export function isWordMatch(guess, target) {
 /**
  * Safely escape HTML characters.
  */
-function escapeHtml(text) {
+export function escapeHtml(text) {
   if (!text) return '';
   return String(text)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 /**
@@ -228,7 +229,7 @@ function renderLiveDashboardText(session, secondsLeft = 90) {
       return `${idx + 1}. ${escapeHtml(pName)}: <i>"${escapeHtml(clueEntry)}"</i> ✓`;
     }
     if (idx === session.currentTurnIndex) {
-      return `${idx + 1}. ${escapeHtml(pName)}: <i>Waiting for reply...</i> (${secondsLeft}s)\n   ↳ <i>Reply to this card with your clue</i>`;
+      return `${idx + 1}. ${escapeHtml(pName)}: <i>Waiting...</i> (${secondsLeft}s)\n   ↳ <i>Reply to this card with your clue</i>`;
     }
     if (idx < session.currentTurnIndex) {
       return `${idx + 1}. ${escapeHtml(pName)}: <i>(Skipped)</i>`;
@@ -236,13 +237,10 @@ function renderLiveDashboardText(session, secondsLeft = 90) {
     return `${idx + 1}. ${escapeHtml(pName)}: <i>Pending</i>`;
   });
 
-  const aliveCount = session.players.filter((p) => p.isAlive).length;
-
   return [
     `<b>IMPOSTER</b> — Round ${session.roundNumber}`,
     '───────────────────────────────',
-    `Category: <b>${escapeHtml(session.category || 'General')}</b>`,
-    `Pot: <b>${session.pot} ⌬ Bits</b> · Survivors: <b>${aliveCount}</b>`,
+    `Category: <b>${escapeHtml(session.category || 'General')}</b> · Pot: <b>${session.pot} ⌬ Bits</b>`,
     '',
     '<b>Clues:</b>',
     lines.join('\n'),
@@ -272,9 +270,16 @@ function scheduleDashboardUpdate(session, api, secondsLeft) {
         disable_web_page_preview: true,
       });
     } catch (err) {
-      if (!err.message?.includes('message is not modified')) {
-        // Suppress benign edit errors
+      const msg = err.message || '';
+      if (
+        msg.includes('message is not modified') ||
+        msg.includes('message to edit not found') ||
+        msg.includes('specified new message content and reply markup are exactly the same')
+      ) {
+        // Suppress benign edit errors caused by identical payload or concurrent updates
+        return;
       }
+      console.warn(`[Imposter] Dashboard update warning: ${msg}`);
     }
   };
 
@@ -501,6 +506,113 @@ export async function handleImposterJoin(ctx, chatId) {
 export const handleUndercoverJoin = handleImposterJoin;
 
 /**
+ * Handle user deep-link view role in DM (/start imp_view_<gameId>)
+ */
+export async function handleImposterRoleView(ctx, gameId) {
+  let session = null;
+  for (const s of activeImposterGames.values()) {
+    if (s.gameId === gameId) {
+      session = s;
+      break;
+    }
+  }
+
+  if (!session || session.status === 'ended') {
+    await ctx.reply('This game has already ended or does not exist.');
+    return;
+  }
+
+  const userId = ctx.from?.id;
+  const player = session.players.find((p) => p.userId === userId);
+  if (!player) {
+    await ctx.reply('You are not registered in this match.');
+    return;
+  }
+
+  const isImposter = session.imposterIds.includes(userId);
+  if (isImposter) {
+    const remaining = session.imposterGuessesLeft.get(userId) || 0;
+    const imposterCard = [
+      '<b>Role: Imposter</b>',
+      `Category: <code>${escapeHtml(session.category)}</code>`,
+      '───────────────────────────────',
+      'Listen to group clues. You have 3 attempts to guess the secret word.',
+    ].join('\n');
+
+    const guessKb = new InlineKeyboard().text(`Make Guess (${remaining} left)`, `imp_guess_${session.gameId}`);
+    await ctx.reply(imposterCard, {
+      parse_mode: 'HTML',
+      reply_markup: guessKb,
+      link_preview_options: { is_disabled: true },
+    });
+  } else {
+    const civilianCard = [
+      `<b>Word:</b> <code>${escapeHtml(session.secretWord)}</code>`,
+      `Category: ${escapeHtml(session.category)}`,
+      '───────────────────────────────',
+      'Reply to the turn card in the group with your clue when called.',
+    ].join('\n');
+
+    await ctx.reply(civilianCard, {
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+    });
+  }
+}
+
+/**
+ * Handle user deep-link vote in DM (/start imp_vote_<gameId>)
+ */
+export async function handleImposterVoteView(ctx, gameId) {
+  let session = null;
+  for (const s of activeImposterGames.values()) {
+    if (s.gameId === gameId) {
+      session = s;
+      break;
+    }
+  }
+
+  if (!session || session.status !== 'voting') {
+    await ctx.reply('Voting is currently not active for this game.');
+    return;
+  }
+
+  const userId = ctx.from?.id;
+  const isAlive = session.players.some((p) => p.userId === userId && p.isAlive);
+  if (!isAlive) {
+    await ctx.reply('You are eliminated or not in this game.');
+    return;
+  }
+
+  if (session.votes.has(userId)) {
+    await ctx.reply('You have already submitted your vote for this round.');
+    return;
+  }
+
+  const alivePlayers = session.players.filter((p) => p.isAlive);
+  const voteKb = new InlineKeyboard();
+
+  for (const target of alivePlayers) {
+    if (target.userId !== userId) {
+      voteKb.text(`Vote: ${target.fullName}`, `imp_vote_${session.gameId}_${target.userId}`).row();
+    }
+  }
+  voteKb.text('Skip Vote', `imp_vote_${session.gameId}_skip`);
+
+  const dmPrompt = [
+    `<b>Cast Your Vote — Round ${session.roundNumber}</b>`,
+    '───────────────────────────────',
+    'Select the player you suspect is the Imposter:',
+  ].join('\n');
+
+  await ctx.reply(dmPrompt, {
+    parse_mode: 'HTML',
+    reply_markup: voteKb,
+    link_preview_options: { is_disabled: true },
+  });
+}
+
+/**
  * Start the Imposter match with First-Speaker Shield & Dynamic Imposter Scaling.
  */
 export async function startImposterMatch(session, api) {
@@ -551,19 +663,10 @@ export async function startImposterMatch(session, api) {
         '<b>Role: Imposter</b>',
         `Category: <code>${escapeHtml(session.category)}</code>`,
         '───────────────────────────────',
-        'You do not know the secret word.',
-        '',
-        '<b>How to play:</b>',
-        '1. Blend in by giving vague clues based on the category.',
-        '2. Listen closely to the clues given by Civilians.',
-        '',
-        '<b>Secondary Win Condition:</b>',
-        'You have <b>3 attempts</b> to guess the exact secret word. If you guess correctly in this chat at any point, your team wins immediately.',
-        '',
-        'Tap the button below whenever you want to submit a guess.',
+        'Listen to group clues. You have 3 attempts to guess the secret word.',
       ].join('\n');
 
-      const guessKb = new InlineKeyboard().text('Submit Secret Guess (3 left)', `imp_guess_${session.gameId}`);
+      const guessKb = new InlineKeyboard().text('Make Guess (3 left)', `imp_guess_${session.gameId}`);
 
       try {
         await api.sendMessage(player.userId, imposterCard, {
@@ -577,11 +680,10 @@ export async function startImposterMatch(session, api) {
       }
     } else {
       const civilianCard = [
-        `<b>Secret Word:</b> <code>${escapeHtml(session.secretWord)}</code>`,
-        `Category: <code>${escapeHtml(session.category)}</code>`,
+        `<b>Word:</b> <code>${escapeHtml(session.secretWord)}</code>`,
+        `Category: ${escapeHtml(session.category)}`,
         '───────────────────────────────',
-        'Describe the word during your turn without making it too obvious.',
-        'Reply directly to the dashboard card in the group chat when it is your turn.',
+        'Reply to the turn card in the group with your clue when called.',
       ].join('\n');
 
       try {
@@ -596,7 +698,9 @@ export async function startImposterMatch(session, api) {
     }
   }
 
-  // 4. Match Launch Notification in Group (Tag/Mention all players)
+  // 4. Match Launch Notification in Group (Ping + DM Redirect Button)
+  const botUsername = await getBotUsername(api);
+  const cleanUsername = String(botUsername || 'Kaelg_Bot').replace(/^@/, '');
   const playerTags = session.players
     .map((p) => userLink(p.userId, p.fullName))
     .join(', ');
@@ -604,15 +708,18 @@ export async function startImposterMatch(session, api) {
   const matchStartNotice = [
     '<b>Match Started</b>',
     '───────────────────────────────',
-    'Roles have been dispatched in private messages.',
-    'Check your direct chat with Kael to view your secret assignment.',
+    'Check your direct chat with Kael for your secret assignment.',
     '',
     `Players: ${playerTags}`,
   ].join('\n');
 
+  const matchStartKb = new InlineKeyboard()
+    .url('View Role in DM', `https://t.me/${cleanUsername}?start=imp_view_${session.gameId}`);
+
   try {
     await api.sendMessage(session.chatId, matchStartNotice, {
       parse_mode: 'HTML',
+      reply_markup: matchStartKb,
       link_preview_options: { is_disabled: true },
       disable_web_page_preview: true,
     });
@@ -876,7 +983,7 @@ export async function handleImposterGuess(ctx) {
   session.imposterGuessesLeft.set(userId, Math.max(0, curLeft));
 
   if (curLeft > 0) {
-    const guessKb = new InlineKeyboard().text(`Submit Secret Guess (${curLeft} left)`, `imp_guess_${session.gameId}`);
+    const guessKb = new InlineKeyboard().text(`Make Guess (${curLeft} left)`, `imp_guess_${session.gameId}`);
     await ctx.reply(
       `Incorrect guess. ${curLeft} attempt(s) remaining.`,
       { parse_mode: 'HTML', reply_markup: guessKb }
@@ -902,21 +1009,24 @@ async function initiateVotingPhase(session, api) {
   session.votes.clear();
 
   const alivePlayers = session.players.filter((p) => p.isAlive);
+  const botUsername = await getBotUsername(api);
+  const cleanUsername = String(botUsername || 'Kaelg_Bot').replace(/^@/, '');
 
   const groupAnnounce = [
     `<b>IMPOSTER</b> — Round ${session.roundNumber} Voting`,
     '───────────────────────────────',
-    'Clue phase concluded.',
-    '',
-    'Open private messages with Kael to cast your vote.',
-    `Progress: <b>0/${alivePlayers.length}</b> votes submitted (60s remaining)`,
+    `Submitted: <b>0/${alivePlayers.length}</b> votes (60s remaining)`,
     '',
     DEV_FOOTER,
   ].join('\n');
 
+  const voteKbGroup = new InlineKeyboard()
+    .url('Cast Vote in DM', `https://t.me/${cleanUsername}?start=imp_vote_${session.gameId}`);
+
   try {
     const sent = await api.sendMessage(session.chatId, groupAnnounce, {
       parse_mode: 'HTML',
+      reply_markup: voteKbGroup,
       link_preview_options: { is_disabled: true },
       disable_web_page_preview: true,
     });
@@ -932,11 +1042,12 @@ async function initiateVotingPhase(session, api) {
         voteKb.text(`Vote: ${target.fullName}`, `imp_vote_${session.gameId}_${target.userId}`).row();
       }
     }
-    voteKb.text('Skip / Abstain', `imp_vote_${session.gameId}_skip`);
+    voteKb.text('Skip Vote', `imp_vote_${session.gameId}_skip`);
 
     const dmPrompt = [
-      `<b>Secret Vote — Round ${session.roundNumber}</b>`,
-      'Vote to eliminate a player you believe is the Imposter:',
+      `<b>Cast Your Vote — Round ${session.roundNumber}</b>`,
+      '───────────────────────────────',
+      'Select the player you suspect is the Imposter:',
     ].join('\n');
 
     try {
@@ -1000,25 +1111,32 @@ imposterComposer.callbackQuery(/^(?:imp|uc)_vote_([^_]+)_(.+)$/, async (ctx) => 
   // Update group vote progress anonymously
   const aliveCount = session.players.filter((p) => p.isAlive).length;
   const votesCount = session.votes.size;
+  const botUsername = await getBotUsername(ctx);
+  const cleanUsername = String(botUsername || 'Kaelg_Bot').replace(/^@/, '');
 
   try {
     const groupText = [
       `<b>IMPOSTER</b> — Round ${session.roundNumber} Voting`,
       '───────────────────────────────',
-      'Clue phase concluded.',
-      '',
-      'Open private messages with Kael to cast your vote.',
-      `Progress: <b>${votesCount}/${aliveCount}</b> votes submitted (60s remaining)`,
+      `Submitted: <b>${votesCount}/${aliveCount}</b> votes (60s remaining)`,
       '',
       DEV_FOOTER,
     ].join('\n');
 
+    const voteKbGroup = new InlineKeyboard()
+      .url('Cast Vote in DM', `https://t.me/${cleanUsername}?start=imp_vote_${session.gameId}`);
+
     await ctx.api.editMessageText(session.chatId, session.votingMessageId, groupText, {
       parse_mode: 'HTML',
+      reply_markup: voteKbGroup,
       link_preview_options: { is_disabled: true },
       disable_web_page_preview: true,
     });
-  } catch {}
+  } catch (err) {
+    if (!err.message?.includes('message is not modified')) {
+      // Suppress benign concurrent update collision
+    }
+  }
 
   // If all alive players have voted, resolve immediately!
   if (votesCount >= aliveCount) {
