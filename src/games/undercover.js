@@ -223,6 +223,7 @@ export async function startUndercoverLobby(ctx) {
     votingMessageId: null,
     voteEditThrottleTimer: null,
     lastVoteEditTimestamp: 0,
+    eliminatedPlayers: new Set(), // Set of eliminated userIds (ghosts)
   };
 
   // Host joins automatically
@@ -473,6 +474,9 @@ async function promptNextClueTurn(session, api) {
       if (player.consecutiveTimeouts >= 2) {
         // Eliminated for AFK
         player.isAlive = false;
+        if (!session.eliminatedPlayers) session.eliminatedPlayers = new Set();
+        session.eliminatedPlayers.add(player.userId);
+
         await api.sendMessage(
           session.chatId,
           `⏱ <b>${escapeHtml(player.fullName)}</b> timed out twice consecutively and has been eliminated for AFK!`,
@@ -507,15 +511,25 @@ async function promptNextClueTurn(session, api) {
 }
 
 /**
- * Handle incoming chat message in group during clue phase.
+ * Handle incoming chat message in group during Undercover match.
+ * Clean, non-intrusive turn listener:
+ * - Only intercepts messages as official clues if the sender is the active player during the clue phase.
+ * - Everyone else (dead players, other alive players, non-participants, spectators) can speak freely without deletion or warnings.
+ * - During the voting phase, group chat is completely untouched since voting occurs privately in DM.
  */
 export async function handleUndercoverTurnMessage(ctx) {
   const chatId = String(ctx.chat.id);
   const session = activeUndercoverGames.get(chatId);
   if (!session || session.status !== 'clues') return false;
 
+  const senderId = ctx.from?.id;
+  if (!senderId) return false;
+
   const currentUserId = session.turnOrder[session.currentTurnIndex];
-  if (ctx.from.id !== currentUserId) return false;
+  if (senderId !== currentUserId) {
+    // Not the active player: let message pass freely to general chat and bot pipeline
+    return false;
+  }
 
   const text = ctx.message?.text?.trim();
   if (!text || text.startsWith('/')) return false;
@@ -874,6 +888,8 @@ async function resolveVotingPhase(session, api) {
   }
 
   eliminatedPlayer.isAlive = false;
+  if (!session.eliminatedPlayers) session.eliminatedPlayers = new Set();
+  session.eliminatedPlayers.add(eliminatedUserId);
 
   // Check if eliminated player is the Imposter
   if (eliminatedUserId === session.imposterId) {
