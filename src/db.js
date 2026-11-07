@@ -1039,17 +1039,19 @@ export async function getRandomUndercoverWord() {
 
 /**
  * Atomically record Undercover match results, stats, and Bits payouts.
+ * Supports pot distribution among winners.
  */
-export async function recordUndercoverResult({ winners = [], losers = [], imposterId, guessedWord = false, chatId }) {
+export async function recordUndercoverResult({ winners = [], losers = [], imposterIds = [], guessedWord = false, chatId, payoutPerWinner = 0 }) {
   const statements = [];
+  const imposterSet = new Set((Array.isArray(imposterIds) ? imposterIds : [imposterIds]).map(Number));
 
   // 1. Process Winners
   for (const w of winners) {
     const userId = Number(w.userId);
-    const isImposter = userId === Number(imposterId);
+    const isImposter = imposterSet.has(userId);
     const username = w.username ? String(w.username).trim() : null;
     const fullName = w.fullName || w.name || 'Player';
-    const rewardBits = isImposter ? 150 : 60;
+    const rewardBits = payoutPerWinner > 0 ? payoutPerWinner : (isImposter ? 150 : 60);
 
     statements.push({
       sql: `
@@ -1083,7 +1085,7 @@ export async function recordUndercoverResult({ winners = [], losers = [], impost
   // 2. Process Losers
   for (const l of losers) {
     const userId = Number(l.userId);
-    const isImposter = userId === Number(imposterId);
+    const isImposter = imposterSet.has(userId);
     const username = l.username ? String(l.username).trim() : null;
     const fullName = l.fullName || l.name || 'Player';
 

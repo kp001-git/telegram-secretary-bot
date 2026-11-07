@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { Composer, InlineKeyboard } from 'grammy';
-import { getRandomUndercoverWord, recordUndercoverResult } from '../db.js';
+import { getRandomUndercoverWord, recordUndercoverResult, deductBits, addBits, getUserEconomy } from '../db.js';
 import { config } from '../config.js';
 
 export const undercoverComposer = new Composer();
@@ -12,6 +12,8 @@ export const activeUndercoverGames = new Map();
 export const pendingGuesses = new Map();
 
 const DEV_FOOTER = 'dev: <a href="https://t.me/souldumpp">Soul</a>';
+const ENTRY_FEE = 50; // 50 Bits per player
+const LOBBY_TIMEOUT_MS = 3 * 60 * 1000; // 3 minutes auto-abort
 
 /**
  * Levenshtein distance calculation to allow typo tolerance (<= 1 edit distance).
@@ -110,23 +112,49 @@ async function getBotUsername(apiOrCtx) {
 }
 
 /**
- * Clean up all timers and references for a game session.
+ * Clean up all timers, refund bets if requested, and delete session.
  */
-export function cleanUpGameSession(chatId) {
+export async function cleanUpGameSession(chatId, refundBets = false) {
   const session = activeUndercoverGames.get(String(chatId));
-  if (session) {
-    if (session.turnTimer) clearTimeout(session.turnTimer);
-    if (session.votingTimer) clearTimeout(session.votingTimer);
-    if (session.voteEditThrottleTimer) clearTimeout(session.voteEditThrottleTimer);
+  if (!session) return;
 
-    // Remove pending guesses for this game
-    for (const [uid, info] of pendingGuesses.entries()) {
-      if (info.chatId === String(chatId)) {
-        pendingGuesses.delete(uid);
+  if (session.lobbyTimer) clearTimeout(session.lobbyTimer);
+  if (session.turnTimer) clearTimeout(session.turnTimer);
+  if (session.turnTicker) clearInterval(session.turnTicker);
+  if (session.votingTimer) clearTimeout(session.votingTimer);
+  if (session.renderThrottleTimer) clearTimeout(session.renderThrottleTimer);
+
+  // Remove pending guesses for this game
+  for (const [uid, info] of pendingGuesses.entries()) {
+    if (info.chatId === String(chatId)) {
+      pendingGuesses.delete(uid);
+    }
+  }
+
+  // Refund bets if aborted/cancelled and fee was deducted
+  if (refundBets && session.pot > 0 && session.players?.length > 0) {
+    for (const p of session.players) {
+      if (p.feePaid) {
+        await addBits(p.userId, p.username, p.fullName, ENTRY_FEE).catch((e) =>
+          console.error(`[Undercover] Failed to refund ${p.userId}:`, e.message)
+        );
       }
     }
-    activeUndercoverGames.delete(String(chatId));
   }
+
+  activeUndercoverGames.delete(String(chatId));
+}
+
+/**
+ * Determine number of imposters based on total player count:
+ * 3-5 players: 1 Imposter
+ * 6-8 players: 2 Imposters
+ * 9+ players: 3 Imposters
+ */
+export function getImposterCount(playerCount) {
+  if (playerCount >= 9) return 3;
+  if (playerCount >= 6) return 2;
+  return 1;
 }
 
 /**
@@ -135,7 +163,7 @@ export function cleanUpGameSession(chatId) {
 function renderLobbyCard(session) {
   const count = session.players.length;
   const playerList = count > 0
-    ? session.players.map((p, i) => `${i + 1}. ${userLink(p.userId, p.fullName)}`).join('\n')
+    ? session.players.map((p, i) => `${i + 1}. ${userLink(p.userId, p.fullName)} <i>(-50 ⌬)</i>`).join('\n')
     : '<i>No players joined yet. Tap the button below to join!</i>';
 
   const hostDisplay = userLink(session.hostUserId, session.hostName);
@@ -144,12 +172,15 @@ function renderLobbyCard(session) {
     '✦ <b>IMPOSTER</b> • <i>Secret Word Mystery</i>',
     '<blockquote>',
     `<b>Host:</b> ${hostDisplay}`,
-    '<b>Rules:</b> 1 Imposter is among you who does NOT know the secret word. Everyone gives clues, then votes to eliminate the imposter!',
+    `⚔️ <b>Entry Stake:</b> <b>${ENTRY_FEE} ⌬ Bits</b>`,
+    `💰 <b>Total Pot:</b> <b>${session.pot} ⌬ Bits</b> <i>(Winner takes all!)</i>`,
+    '<b>Rules:</b> 1–3 Imposters are among you who do NOT know the secret word. Everyone gives clues, then votes to eliminate them!',
     '',
     `<b>Joined Players (${count}/10):</b>`,
     playerList,
     '',
     'Need at least 3 players (recommended 4+) to start.',
+    '⏳ Auto-aborts in 3 minutes if unstarted.',
     '</blockquote>',
     '',
     DEV_FOOTER,
@@ -164,7 +195,7 @@ function buildLobbyKeyboard(chatId, botUsername, canStart = false) {
   const joinUrl = `https://t.me/${cleanUsername}?start=uc_join_${chatId}`;
 
   const kb = new InlineKeyboard()
-    .url('🎭 Join Game', joinUrl)
+    .url('🎭 Join Game (50 ⌬)', joinUrl)
     .row();
 
   if (canStart) {
@@ -176,7 +207,74 @@ function buildLobbyKeyboard(chatId, botUsername, canStart = false) {
 }
 
 /**
- * Create or open a new Undercover lobby in a group chat.
+ * Render the single persistent Live Turn Dashboard card.
+ */
+function renderLiveDashboardText(session, secondsLeft = 60) {
+  const lines = session.turnOrder.map((userId, idx) => {
+    const player = session.players.find((p) => p.userId === userId);
+    const pName = player ? player.fullName : 'Player';
+    const clueEntry = session.clues.get(userId);
+
+    if (clueEntry) {
+      return `${idx + 1}. <b>${escapeHtml(pName)}</b>: <i>"${escapeHtml(clueEntry)}"</i> ✅`;
+    }
+    if (idx === session.currentTurnIndex) {
+      return `${idx + 1}. <b>${escapeHtml(pName)}</b>: 🤔 Thinking (<b>${secondsLeft}s</b> remaining)...`;
+    }
+    if (idx < session.currentTurnIndex) {
+      return `${idx + 1}. <b>${escapeHtml(pName)}</b>: <i>(Skipped)</i> ⚠️`;
+    }
+    return `${idx + 1}. <b>${escapeHtml(pName)}</b>: ⏳ Waiting`;
+  });
+
+  return [
+    `🎮 <b>IMPOSTER — Round ${session.roundNumber} (Clue Phase)</b>`,
+    '━━━━━━━━━━━━━━━━━━━━━',
+    lines.join('\n'),
+    '━━━━━━━━━━━━━━━━━━━━━',
+    `💰 <b>Pot:</b> <b>${session.pot} ⌬ Bits</b> | 🎭 <b>Alive:</b> ${session.players.filter((p) => p.isAlive).length} players`,
+    '',
+    DEV_FOOTER,
+  ].join('\n');
+}
+
+/**
+ * Throttled live dashboard updater (at most once every 2 seconds).
+ */
+function scheduleDashboardUpdate(session, api, secondsLeft) {
+  if (session.status !== 'clues' || !session.dashboardMessageId) return;
+
+  session.latestSecondsLeft = secondsLeft;
+  const now = Date.now();
+
+  const doUpdate = async () => {
+    session.lastDashboardEditTimestamp = Date.now();
+    try {
+      const text = renderLiveDashboardText(session, session.latestSecondsLeft);
+      await api.editMessageText(session.chatId, session.dashboardMessageId, text, {
+        parse_mode: 'HTML',
+        link_preview_options: { is_disabled: true },
+        disable_web_page_preview: true,
+      });
+    } catch (err) {
+      if (!err.message?.includes('message is not modified')) {
+        // Suppress benign edit errors
+      }
+    }
+  };
+
+  if (now - session.lastDashboardEditTimestamp >= 2000) {
+    doUpdate();
+  } else if (!session.renderThrottleTimer) {
+    session.renderThrottleTimer = setTimeout(() => {
+      session.renderThrottleTimer = null;
+      doUpdate();
+    }, 2000 - (now - session.lastDashboardEditTimestamp));
+  }
+}
+
+/**
+ * Create or open a new Undercover lobby in a group chat with entry fee deduction.
  */
 export async function startUndercoverLobby(ctx) {
   const chatId = String(ctx.chat.id);
@@ -198,8 +296,28 @@ export async function startUndercoverLobby(ctx) {
 
   const hostUserId = ctx.from?.id;
   const hostName = [ctx.from?.first_name, ctx.from?.last_name].filter(Boolean).join(' ') || ctx.from?.first_name || 'Host';
-  const botUsername = await getBotUsername(ctx);
+  const username = ctx.from?.username || '';
 
+  // Host entry fee check & deduction
+  const eco = await getUserEconomy(hostUserId);
+  if (eco.bits < ENTRY_FEE) {
+    await ctx.reply(
+      `⚠️ <b>Insufficient Bits!</b> You need at least <b>${ENTRY_FEE} ⌬ Bits</b> to host an Imposter match. Your current balance is <b>${eco.bits} ⌬</b>. Play /quiz or claim /daily!`,
+      {
+        reply_parameters: { message_id: ctx.message?.message_id },
+        parse_mode: 'HTML',
+      }
+    );
+    return;
+  }
+
+  const deducted = await deductBits(hostUserId, ENTRY_FEE);
+  if (!deducted) {
+    await ctx.reply('⚠️ Failed to deduct entry fee. Please try again.');
+    return;
+  }
+
+  const botUsername = await getBotUsername(ctx);
   const gameId = crypto.randomUUID().slice(0, 8);
 
   const session = {
@@ -208,34 +326,53 @@ export async function startUndercoverLobby(ctx) {
     hostUserId: String(hostUserId),
     hostName,
     messageId: null,
+    dashboardMessageId: null,
     status: 'lobby', // 'lobby' | 'clues' | 'voting' | 'ended'
-    players: [],     // Array of { userId, fullName, username, isAlive: true, consecutiveTimeouts: 0 }
-    imposterId: null,
+    pot: ENTRY_FEE,
+    players: [],     // Array of { userId, fullName, username, isAlive: true, consecutiveTimeouts: 0, feePaid: true }
+    imposterIds: [], // Array of imposter userIds
     secretWord: null,
     category: null,
-    imposterGuessesLeft: 3,
-    turnOrder: [],   // Array of alive player userIds
+    imposterGuessesLeft: new Map(), // userId -> remaining guesses (3)
+    turnOrder: [],   // Array of alive player userIds for the round
     currentTurnIndex: 0,
     roundNumber: 1,
+    clues: new Map(), // userId -> clue string for the current round
+    lobbyTimer: null,
     turnTimer: null,
+    turnTicker: null,
     votingTimer: null,
     votes: new Map(), // voterUserId -> targetUserId | 'skip'
     votingMessageId: null,
-    voteEditThrottleTimer: null,
-    lastVoteEditTimestamp: 0,
-    eliminatedPlayers: new Set(), // Set of eliminated userIds (ghosts)
+    renderThrottleTimer: null,
+    lastDashboardEditTimestamp: 0,
+    latestSecondsLeft: 60,
   };
 
-  // Host joins automatically
+  // Host is player 1
   session.players.push({
     userId: hostUserId,
     fullName: hostName,
-    username: ctx.from?.username || '',
+    username,
     isAlive: true,
     consecutiveTimeouts: 0,
+    feePaid: true,
   });
 
   activeUndercoverGames.set(chatId, session);
+
+  // Lobby 3-minute inactivity auto-abort timer
+  session.lobbyTimer = setTimeout(async () => {
+    const s = activeUndercoverGames.get(chatId);
+    if (s && s.status === 'lobby') {
+      try {
+        if (s.messageId) {
+          await ctx.api.deleteMessage(chatId, s.messageId).catch(() => {});
+        }
+      } catch {}
+      await cleanUpGameSession(chatId, true);
+    }
+  }, LOBBY_TIMEOUT_MS);
 
   const lobbyText = renderLobbyCard(session);
   const keyboard = buildLobbyKeyboard(chatId, botUsername, false);
@@ -251,13 +388,13 @@ export async function startUndercoverLobby(ctx) {
 }
 
 /**
- * Handle user deep-link join (/start uc_join_<chatId>).
+ * Handle user deep-link join (/start uc_join_<chatId>) with entry fee deduction.
  */
 export async function handleUndercoverJoin(ctx, chatId) {
   const session = activeUndercoverGames.get(String(chatId));
 
   if (!session || session.status !== 'lobby') {
-    await ctx.reply('✦ <b>UNDERCOVER</b>\n<blockquote>⚠️ This game lobby has already started, ended, or does not exist.</blockquote>', {
+    await ctx.reply('✦ <b>IMPOSTER</b>\n<blockquote>⚠️ This game lobby has already started, ended, or does not exist.</blockquote>', {
       parse_mode: 'HTML',
       link_preview_options: { is_disabled: true },
       disable_web_page_preview: true,
@@ -271,41 +408,65 @@ export async function handleUndercoverJoin(ctx, chatId) {
 
   const alreadyJoined = session.players.some((p) => p.userId === userId);
 
-  if (!alreadyJoined) {
-    if (session.players.length >= 10) {
-      await ctx.reply('✦ <b>UNDERCOVER</b>\n<blockquote>⚠️ Sorry, this lobby has reached the maximum of 10 players!</blockquote>', {
-        parse_mode: 'HTML',
-      });
-      return;
-    }
-
-    session.players.push({
-      userId,
-      fullName,
-      username,
-      isAlive: true,
-      consecutiveTimeouts: 0,
-    });
-
-    // Update group lobby message
-    const botUsername = await getBotUsername(ctx);
-    const canStart = session.players.length >= 3;
-    const lobbyText = renderLobbyCard(session);
-    const keyboard = buildLobbyKeyboard(chatId, botUsername, canStart);
-
-    try {
-      await ctx.api.editMessageText(session.chatId, session.messageId, lobbyText, {
-        parse_mode: 'HTML',
-        reply_markup: keyboard,
-        link_preview_options: { is_disabled: true },
-        disable_web_page_preview: true,
-      });
-    } catch {}
+  if (alreadyJoined) {
+    await ctx.reply(
+      `✅ <b>You are already in the game!</b>\n<blockquote>Head back to the group chat and wait for the host to start.</blockquote>\n\n${DEV_FOOTER}`,
+      { parse_mode: 'HTML' }
+    );
+    return;
   }
+
+  if (session.players.length >= 10) {
+    await ctx.reply('✦ <b>IMPOSTER</b>\n<blockquote>⚠️ Sorry, this lobby has reached the maximum of 10 players!</blockquote>', {
+      parse_mode: 'HTML',
+    });
+    return;
+  }
+
+  // Deduct 50 Bits stake
+  const eco = await getUserEconomy(userId);
+  if (eco.bits < ENTRY_FEE) {
+    await ctx.reply(
+      `⚠️ <b>You need at least ${ENTRY_FEE} ⌬ Bits to join this Imposter match!</b>\nYour current balance: <b>${eco.bits} ⌬</b>.\nCheck your wallet with /bits or claim daily /daily!`,
+      { parse_mode: 'HTML' }
+    );
+    return;
+  }
+
+  const deducted = await deductBits(userId, ENTRY_FEE);
+  if (!deducted) {
+    await ctx.reply('⚠️ Failed to deduct entry fee. Please try again.');
+    return;
+  }
+
+  session.pot += ENTRY_FEE;
+  session.players.push({
+    userId,
+    fullName,
+    username,
+    isAlive: true,
+    consecutiveTimeouts: 0,
+    feePaid: true,
+  });
+
+  // Update group lobby message
+  const botUsername = await getBotUsername(ctx);
+  const canStart = session.players.length >= 3;
+  const lobbyText = renderLobbyCard(session);
+  const keyboard = buildLobbyKeyboard(chatId, botUsername, canStart);
+
+  try {
+    await ctx.api.editMessageText(session.chatId, session.messageId, lobbyText, {
+      parse_mode: 'HTML',
+      reply_markup: keyboard,
+      link_preview_options: { is_disabled: true },
+      disable_web_page_preview: true,
+    });
+  } catch {}
 
   // Confirm in DM
   await ctx.reply(
-    `✅ <b>You joined the Imposter game!</b>\n<blockquote>When the host starts the match, your secret role and instructions will be sent right here. Head back to the group chat!</blockquote>\n\n${DEV_FOOTER}`,
+    `✅ <b>You joined the Imposter game!</b> (-${ENTRY_FEE} ⌬)\n<blockquote>When the host starts the match, your secret role and instructions will be sent right here. Head back to the group chat!</blockquote>\n\n${DEV_FOOTER}`,
     {
       parse_mode: 'HTML',
       link_preview_options: { is_disabled: true },
@@ -315,33 +476,58 @@ export async function handleUndercoverJoin(ctx, chatId) {
 }
 
 /**
- * Start the Undercover match (Transition from Lobby -> Clues).
+ * Start the Undercover match with First-Speaker Shield & Dynamic Imposter Scaling.
  */
 export async function startUndercoverMatch(session, api) {
   if (session.status !== 'lobby') return;
   if (session.players.length < 3) return;
 
+  if (session.lobbyTimer) {
+    clearTimeout(session.lobbyTimer);
+    session.lobbyTimer = null;
+  }
+
   session.status = 'clues';
 
-  // 1. Pick Imposter
-  const imposterIndex = Math.floor(Math.random() * session.players.length);
-  const imposter = session.players[imposterIndex];
-  session.imposterId = imposter.userId;
+  // 1. Dynamic Imposter Scaling
+  const playerCount = session.players.length;
+  const numImposters = getImposterCount(playerCount);
+
+  // Shuffle player indices to select imposters
+  const indices = session.players.map((_, i) => i);
+  for (let i = indices.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [indices[i], indices[j]] = [indices[j], indices[i]];
+  }
+
+  const imposterIndices = new Set(indices.slice(0, numImposters));
+  session.imposterIds = session.players
+    .filter((_, i) => imposterIndices.has(i))
+    .map((p) => p.userId);
+
+  // Initialize imposter guess counts (3 each)
+  session.imposterGuessesLeft.clear();
+  for (const impId of session.imposterIds) {
+    session.imposterGuessesLeft.set(impId, 3);
+  }
 
   // 2. Query random word
   const wordObj = await getRandomUndercoverWord();
   session.secretWord = wordObj.word;
   session.category = wordObj.category;
 
+  const imposterSet = new Set(session.imposterIds);
+
   // 3. Send Secret Roles in Private DM
   for (const player of session.players) {
-    const isImposter = player.userId === session.imposterId;
+    const isImposter = imposterSet.has(player.userId);
     if (isImposter) {
       const imposterCard = [
-        '✦ <b>UNDERCOVER — SECRET ROLE</b>',
+        '✦ <b>IMPOSTER — SECRET ROLE</b>',
         '<blockquote>',
-        '😈 <b>YOU ARE THE IMPOSTER!</b>',
+        '😈 <b>YOU ARE AN IMPOSTER!</b>',
         `Category: <b>${escapeHtml(session.category)}</b>`,
+        `Total Imposters: <b>${numImposters}</b>`,
         '',
         'You do NOT know the secret word. Blend in, listen carefully to everyone\'s clues, and deduce the word! You have 3 secret guesses.',
         '</blockquote>',
@@ -349,10 +535,7 @@ export async function startUndercoverMatch(session, api) {
         DEV_FOOTER,
       ].join('\n');
 
-      const guessKb = new InlineKeyboard().text(
-        `🎯 Make Secret Guess (${session.imposterGuessesLeft} Left)`,
-        `uc_guess_${session.gameId}`
-      );
+      const guessKb = new InlineKeyboard().text('🎯 Make Secret Guess (3 Left)', `uc_guess_${session.gameId}`);
 
       try {
         await api.sendMessage(player.userId, imposterCard, {
@@ -366,10 +549,11 @@ export async function startUndercoverMatch(session, api) {
       }
     } else {
       const civilianCard = [
-        '✦ <b>UNDERCOVER — SECRET ROLE</b>',
+        '✦ <b>IMPOSTER — SECRET ROLE</b>',
         '<blockquote>',
         `🤫 <b>SECRET WORD:</b> <code>${escapeHtml(session.secretWord)}</code>`,
         `Category: <b>${escapeHtml(session.category)}</b>`,
+        `Imposters Among You: <b>${numImposters}</b>`,
         '',
         'You are a <b>Civilian</b>! Give clever, subtle clues without giving the exact word away so the Imposter doesn\'t crack it.',
         '</blockquote>',
@@ -389,42 +573,49 @@ export async function startUndercoverMatch(session, api) {
     }
   }
 
-  // 4. Notify group that roles have been distributed
-  const startAnnounce = [
-    '✦ <b>UNDERCOVER — GAME STARTED!</b>',
-    '<blockquote>',
-    '🎭 Roles & secret words have been dispatched to your private DMs with Kael!',
-    `<b>Alive Players:</b> ${session.players.length}`,
-    `<b>Imposters:</b> 1`,
-    '',
-    'Each player will now give <b>1 clue</b> in order. Keep clues subtle!',
-    '</blockquote>',
-    '',
-    DEV_FOOTER,
-  ].join('\n');
+  // 4. Turn Order with First-Speaker Shield (Civilian ALWAYS speaks first in Round 1)
+  const aliveOrder = session.players.filter((p) => p.isAlive).map((p) => p.userId);
+  for (let i = aliveOrder.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [aliveOrder[i], aliveOrder[j]] = [aliveOrder[j], aliveOrder[i]];
+  }
 
+  // Shield: If slot 0 is an Imposter, swap with a random Civilian
+  if (imposterSet.has(aliveOrder[0])) {
+    const civilianIndices = [];
+    for (let i = 1; i < aliveOrder.length; i++) {
+      if (!imposterSet.has(aliveOrder[i])) {
+        civilianIndices.push(i);
+      }
+    }
+    if (civilianIndices.length > 0) {
+      const swapIdx = civilianIndices[Math.floor(Math.random() * civilianIndices.length)];
+      [aliveOrder[0], aliveOrder[swapIdx]] = [aliveOrder[swapIdx], aliveOrder[0]];
+    }
+  }
+
+  session.turnOrder = aliveOrder;
+  session.currentTurnIndex = 0;
+  session.clues.clear();
+
+  // 5. Send Persistent Live Dashboard Card
+  const dashboardText = renderLiveDashboardText(session, 60);
   try {
-    await api.sendMessage(session.chatId, startAnnounce, {
+    const sent = await api.sendMessage(session.chatId, dashboardText, {
       parse_mode: 'HTML',
       link_preview_options: { is_disabled: true },
       disable_web_page_preview: true,
     });
-  } catch {}
-
-  // 5. Initialize turn order (shuffled alive players)
-  session.turnOrder = session.players.filter((p) => p.isAlive).map((p) => p.userId);
-  // Fisher-Yates shuffle
-  for (let i = session.turnOrder.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [session.turnOrder[i], session.turnOrder[j]] = [session.turnOrder[j], session.turnOrder[i]];
+    session.dashboardMessageId = sent.message_id;
+  } catch (err) {
+    console.error('[Undercover] Failed to post dashboard card:', err.message);
   }
 
-  session.currentTurnIndex = 0;
   await promptNextClueTurn(session, api);
 }
 
 /**
- * Prompt the next player in the turn order to send their clue.
+ * Prompt next clue turn and run live countdown on the single dashboard card.
  */
 async function promptNextClueTurn(session, api) {
   if (session.status !== 'clues') return;
@@ -433,8 +624,12 @@ async function promptNextClueTurn(session, api) {
     clearTimeout(session.turnTimer);
     session.turnTimer = null;
   }
+  if (session.turnTicker) {
+    clearInterval(session.turnTicker);
+    session.turnTicker = null;
+  }
 
-  // If all alive players have given a clue this round, initiate voting phase!
+  // If all players have given a clue this round, initiate voting phase!
   if (session.currentTurnIndex >= session.turnOrder.length) {
     await initiateVotingPhase(session, api);
     return;
@@ -444,62 +639,50 @@ async function promptNextClueTurn(session, api) {
   const player = session.players.find((p) => p.userId === currentUserId && p.isAlive);
 
   if (!player) {
-    // Player not alive or found, skip to next
     session.currentTurnIndex++;
     await promptNextClueTurn(session, api);
     return;
   }
 
-  const turnPrompt = [
-    `✦ <b>CLUE ROUND ${session.roundNumber}</b>`,
-    '<blockquote>',
-    `👉 ${userLink(player.userId, player.fullName)}, it's your turn! Send your clue in the chat.`,
-    '⏳ You have <b>60 seconds</b>.',
-    '</blockquote>',
-  ].join('\n');
+  let secondsLeft = 60;
+  scheduleDashboardUpdate(session, api, secondsLeft);
 
-  try {
-    await api.sendMessage(session.chatId, turnPrompt, {
-      parse_mode: 'HTML',
-      link_preview_options: { is_disabled: true },
-      disable_web_page_preview: true,
-    });
-  } catch {}
+  // Countdown ticker: updates dashboard every 3 seconds to avoid rate limits
+  session.turnTicker = setInterval(() => {
+    secondsLeft -= 3;
+    if (secondsLeft <= 0) {
+      clearInterval(session.turnTicker);
+      session.turnTicker = null;
+      return;
+    }
+    scheduleDashboardUpdate(session, api, secondsLeft);
+  }, 3000);
 
   // 60-second turn timeout
   session.turnTimer = setTimeout(async () => {
     try {
+      if (session.turnTicker) {
+        clearInterval(session.turnTicker);
+        session.turnTicker = null;
+      }
+
       player.consecutiveTimeouts = (player.consecutiveTimeouts || 0) + 1;
 
       if (player.consecutiveTimeouts >= 2) {
-        // Eliminated for AFK
         player.isAlive = false;
-        if (!session.eliminatedPlayers) session.eliminatedPlayers = new Set();
-        session.eliminatedPlayers.add(player.userId);
 
-        await api.sendMessage(
-          session.chatId,
-          `⏱ <b>${escapeHtml(player.fullName)}</b> timed out twice consecutively and has been eliminated for AFK!`,
-          { parse_mode: 'HTML' }
-        );
+        // Check if all imposters or civilians eliminated
+        const aliveImposters = session.players.filter((p) => p.isAlive && session.imposterIds.includes(p.userId));
+        const aliveCivilians = session.players.filter((p) => p.isAlive && !session.imposterIds.includes(p.userId));
 
-        // Check if eliminated player was imposter or civilian win/loss check
-        if (player.userId === session.imposterId) {
+        if (aliveImposters.length === 0) {
           await finalizeUndercoverGame(session, api, 'civilians', 'The Imposter was eliminated for AFK!');
           return;
         }
-
-        const aliveCivilians = session.players.filter((p) => p.isAlive && p.userId !== session.imposterId);
-        if (aliveCivilians.length <= 1) {
-          await finalizeUndercoverGame(session, api, 'imposter', 'Too few Civilians remain! The Imposter takes over.');
+        if (aliveImposters.length >= aliveCivilians.length) {
+          await finalizeUndercoverGame(session, api, 'imposters', 'Too few Civilians remain! The Imposters take over.');
           return;
         }
-      } else {
-        await api.sendMessage(
-          session.chatId,
-          `⏱ Time expired for <b>${escapeHtml(player.fullName)}</b>! Skipping turn.`,
-          { parse_mode: 'HTML' }
-        );
       }
 
       session.currentTurnIndex++;
@@ -511,11 +694,8 @@ async function promptNextClueTurn(session, api) {
 }
 
 /**
- * Handle incoming chat message in group during Undercover match.
- * Clean, non-intrusive turn listener:
- * - Only intercepts messages as official clues if the sender is the active player during the clue phase.
- * - Everyone else (dead players, other alive players, non-participants, spectators) can speak freely without deletion or warnings.
- * - During the voting phase, group chat is completely untouched since voting occurs privately in DM.
+ * Handle incoming chat message in group during clue phase.
+ * Updates dashboard inline with clue quote and ✅ checkmark.
  */
 export async function handleUndercoverTurnMessage(ctx) {
   const chatId = String(ctx.chat.id);
@@ -527,17 +707,21 @@ export async function handleUndercoverTurnMessage(ctx) {
 
   const currentUserId = session.turnOrder[session.currentTurnIndex];
   if (senderId !== currentUserId) {
-    // Not the active player: let message pass freely to general chat and bot pipeline
+    // Non-active players or spectators can chat freely without interfering
     return false;
   }
 
   const text = ctx.message?.text?.trim();
   if (!text || text.startsWith('/')) return false;
 
-  // Clear turn timer
+  // Clear turn timers
   if (session.turnTimer) {
     clearTimeout(session.turnTimer);
     session.turnTimer = null;
+  }
+  if (session.turnTicker) {
+    clearInterval(session.turnTicker);
+    session.turnTicker = null;
   }
 
   const player = session.players.find((p) => p.userId === currentUserId);
@@ -545,7 +729,11 @@ export async function handleUndercoverTurnMessage(ctx) {
     player.consecutiveTimeouts = 0;
   }
 
-  // Advance turn
+  // Record clue quote (trimmed to 80 chars max for clean dashboard display)
+  const displayClue = text.length > 80 ? text.slice(0, 77) + '...' : text;
+  session.clues.set(currentUserId, displayClue);
+
+  // Advance turn and prompt next player
   session.currentTurnIndex++;
   await promptNextClueTurn(session, ctx.api);
   return true;
@@ -568,11 +756,12 @@ undercoverComposer.callbackQuery(/^uc_guess_(.+)$/, async (ctx) => {
     return ctx.answerCallbackQuery({ text: '⚠️ This game has already ended.', show_alert: true });
   }
 
-  if (ctx.from.id !== session.imposterId) {
-    return ctx.answerCallbackQuery({ text: '⚠️ Only the Imposter can make secret guesses!', show_alert: true });
+  if (!session.imposterIds.includes(ctx.from.id)) {
+    return ctx.answerCallbackQuery({ text: '⚠️ Only an Imposter can make secret guesses!', show_alert: true });
   }
 
-  if (session.imposterGuessesLeft <= 0) {
+  const remaining = session.imposterGuessesLeft.get(ctx.from.id) || 0;
+  if (remaining <= 0) {
     return ctx.answerCallbackQuery({ text: '❌ No guesses left!', show_alert: true });
   }
 
@@ -580,7 +769,7 @@ undercoverComposer.callbackQuery(/^uc_guess_(.+)$/, async (ctx) => {
   await ctx.answerCallbackQuery({ text: 'Type your guess in this chat now!' });
 
   await ctx.reply(
-    `🎯 <b>ENTER YOUR SECRET GUESS:</b>\n<blockquote>Send the secret word in your next message. You have <b>${session.imposterGuessesLeft} attempts left</b>.\nCategory: <b>${escapeHtml(session.category)}</b></blockquote>`,
+    `🎯 <b>ENTER YOUR SECRET GUESS:</b>\n<blockquote>Send the secret word in your next message. You have <b>${remaining} attempts left</b>.\nCategory: <b>${escapeHtml(session.category)}</b></blockquote>`,
     { parse_mode: 'HTML' }
   );
 });
@@ -594,7 +783,7 @@ export async function handleUndercoverImposterGuess(ctx) {
   if (!guessInfo) return false;
 
   const session = activeUndercoverGames.get(guessInfo.chatId);
-  if (!session || session.status === 'ended' || session.imposterId !== userId) {
+  if (!session || session.status === 'ended' || !session.imposterIds.includes(userId)) {
     pendingGuesses.delete(userId);
     return false;
   }
@@ -607,7 +796,6 @@ export async function handleUndercoverImposterGuess(ctx) {
   const isCorrect = isWordMatch(text, session.secretWord);
 
   if (isCorrect) {
-    // Imposter cracks the secret word! Instant Imposter Victory!
     await ctx.reply(`🎉 <b>BULLSEYE!</b> You guessed the secret word: <b>${escapeHtml(session.secretWord)}</b>!`, {
       parse_mode: 'HTML',
     });
@@ -615,28 +803,22 @@ export async function handleUndercoverImposterGuess(ctx) {
     await finalizeUndercoverGame(
       session,
       ctx.api,
-      'imposter',
-      `🎯 <b>THE IMPOSTER CRACKED THE SECRET WORD!</b>\n\nImposter <b>${escapeHtml(ctx.from.first_name)}</b> correctly guessed the word: <b>${escapeHtml(session.secretWord)}</b>!`,
+      'imposters',
+      `🎯 <b>AN IMPOSTER CRACKED THE SECRET WORD!</b>\n\nImposter <b>${escapeHtml(ctx.from.first_name)}</b> correctly guessed the word: <b>${escapeHtml(session.secretWord)}</b>!`,
       true
     );
     return true;
   }
 
-  // Incorrect guess
-  session.imposterGuessesLeft--;
+  // Decrement remaining guesses
+  const curLeft = (session.imposterGuessesLeft.get(userId) || 3) - 1;
+  session.imposterGuessesLeft.set(userId, Math.max(0, curLeft));
 
-  if (session.imposterGuessesLeft > 0) {
-    const guessKb = new InlineKeyboard().text(
-      `🎯 Make Secret Guess (${session.imposterGuessesLeft} Left)`,
-      `uc_guess_${session.gameId}`
-    );
-
+  if (curLeft > 0) {
+    const guessKb = new InlineKeyboard().text(`🎯 Make Secret Guess (${curLeft} Left)`, `uc_guess_${session.gameId}`);
     await ctx.reply(
-      `❌ <b>Wrong guess!</b> You have <b>${session.imposterGuessesLeft} attempt(s) remaining</b>. Listen closer to upcoming clues!`,
-      {
-        parse_mode: 'HTML',
-        reply_markup: guessKb,
-      }
+      `❌ <b>Wrong guess!</b> You have <b>${curLeft} attempt(s) remaining</b>. Listen closer to upcoming clues!`,
+      { parse_mode: 'HTML', reply_markup: guessKb }
     );
   } else {
     await ctx.reply(
@@ -649,7 +831,7 @@ export async function handleUndercoverImposterGuess(ctx) {
 }
 
 /**
- * Initiate the Secret Voting Phase.
+ * Initiate Secret Voting Phase with Ephemeral Live Progress in Group.
  */
 async function initiateVotingPhase(session, api) {
   session.status = 'voting';
@@ -658,20 +840,19 @@ async function initiateVotingPhase(session, api) {
   const alivePlayers = session.players.filter((p) => p.isAlive);
 
   const groupAnnounce = [
-    `✦ <b>UNDERCOVER — VOTING PHASE (ROUND ${session.roundNumber})</b>`,
+    `✦ <b>IMPOSTER — VOTING PHASE (ROUND ${session.roundNumber})</b>`,
     '<blockquote>',
     '🗳 <b>Voting has begun!</b> Check your private DM with Kael to cast your secret vote for the Imposter.',
     '',
-    `Votes submitted: <b>0/${alivePlayers.length}</b>`,
+    `🗳 <b>Voting in progress...</b> (<b>0/${alivePlayers.length}</b> votes submitted)`,
     '⏳ Voting closes in <b>60 seconds</b>.',
     '</blockquote>',
     '',
     DEV_FOOTER,
   ].join('\n');
 
-  let sent;
   try {
-    sent = await api.sendMessage(session.chatId, groupAnnounce, {
+    const sent = await api.sendMessage(session.chatId, groupAnnounce, {
       parse_mode: 'HTML',
       link_preview_options: { is_disabled: true },
       disable_web_page_preview: true,
@@ -683,7 +864,6 @@ async function initiateVotingPhase(session, api) {
   for (const voter of alivePlayers) {
     const voteKb = new InlineKeyboard();
 
-    // Add buttons for every other alive player
     for (const target of alivePlayers) {
       if (target.userId !== voter.userId) {
         voteKb.text(`Vote: ${target.fullName}`, `uc_vote_${session.gameId}_${target.userId}`).row();
@@ -721,7 +901,7 @@ async function initiateVotingPhase(session, api) {
 }
 
 /**
- * Handle secret vote callback in private DM (uc_vote_<gameId>_<targetUserId|skip>).
+ * Handle secret vote callback in private DM with live anonymous progress updates.
  */
 undercoverComposer.callbackQuery(/^uc_vote_([^_]+)_(.+)$/, async (ctx) => {
   const gameId = ctx.match[1];
@@ -758,42 +938,29 @@ undercoverComposer.callbackQuery(/^uc_vote_([^_]+)_(.+)$/, async (ctx) => {
     });
   } catch {}
 
-  // Update group vote progress with throttling (max once every 2 seconds)
+  // Update group vote progress anonymously
   const aliveCount = session.players.filter((p) => p.isAlive).length;
   const votesCount = session.votes.size;
-  const now = Date.now();
 
-  const updateProgress = async () => {
-    session.lastVoteEditTimestamp = Date.now();
-    try {
-      const groupText = [
-        `✦ <b>UNDERCOVER — VOTING PHASE (ROUND ${session.roundNumber})</b>`,
-        '<blockquote>',
-        '🗳 <b>Voting has begun!</b> Check your private DM with Kael to cast your secret vote for the Imposter.',
-        '',
-        `Votes submitted: <b>${session.votes.size}/${aliveCount}</b>`,
-        '⏳ Voting closes in <b>60 seconds</b>.',
-        '</blockquote>',
-        '',
-        DEV_FOOTER,
-      ].join('\n');
+  try {
+    const groupText = [
+      `✦ <b>IMPOSTER — VOTING PHASE (ROUND ${session.roundNumber})</b>`,
+      '<blockquote>',
+      '🗳 <b>Voting has begun!</b> Check your private DM with Kael to cast your secret vote for the Imposter.',
+      '',
+      `🗳 <b>Voting in progress...</b> (<b>${votesCount}/${aliveCount}</b> votes submitted)`,
+      '⏳ Voting closes in <b>60 seconds</b>.',
+      '</blockquote>',
+      '',
+      DEV_FOOTER,
+    ].join('\n');
 
-      await ctx.api.editMessageText(session.chatId, session.votingMessageId, groupText, {
-        parse_mode: 'HTML',
-        link_preview_options: { is_disabled: true },
-        disable_web_page_preview: true,
-      });
-    } catch {}
-  };
-
-  if (now - session.lastVoteEditTimestamp >= 2000) {
-    await updateProgress();
-  } else if (!session.voteEditThrottleTimer) {
-    session.voteEditThrottleTimer = setTimeout(async () => {
-      session.voteEditThrottleTimer = null;
-      await updateProgress();
-    }, 2000 - (now - session.lastVoteEditTimestamp));
-  }
+    await ctx.api.editMessageText(session.chatId, session.votingMessageId, groupText, {
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      disable_web_page_preview: true,
+    });
+  } catch {}
 
   // If all alive players have voted, resolve immediately!
   if (votesCount >= aliveCount) {
@@ -806,7 +973,7 @@ undercoverComposer.callbackQuery(/^uc_vote_([^_]+)_(.+)$/, async (ctx) => {
 });
 
 /**
- * Tally votes and resolve the elimination or progress to next clue round.
+ * Tally votes and publish full transparent vote breakdown upon conclusion.
  */
 async function resolveVotingPhase(session, api) {
   if (session.status !== 'voting') return;
@@ -815,19 +982,28 @@ async function resolveVotingPhase(session, api) {
     clearTimeout(session.votingTimer);
     session.votingTimer = null;
   }
-  if (session.voteEditThrottleTimer) {
-    clearTimeout(session.voteEditThrottleTimer);
-    session.voteEditThrottleTimer = null;
-  }
 
   const alivePlayers = session.players.filter((p) => p.isAlive);
   const voteTally = new Map(); // target -> count
+  const breakdownLines = [];
 
-  for (const [, target] of session.votes.entries()) {
-    voteTally.set(target, (voteTally.get(target) || 0) + 1);
+  for (const voter of alivePlayers) {
+    const votedTarget = session.votes.get(voter.userId);
+    let targetDisplay = '<i>[No Vote]</i>';
+
+    if (votedTarget === 'skip') {
+      targetDisplay = '<b>[Abstain]</b>';
+      voteTally.set('skip', (voteTally.get('skip') || 0) + 1);
+    } else if (votedTarget) {
+      const targetPlayer = session.players.find((p) => p.userId === Number(votedTarget));
+      targetDisplay = `<b>${escapeHtml(targetPlayer?.fullName || 'Player')}</b>`;
+      voteTally.set(votedTarget, (voteTally.get(votedTarget) || 0) + 1);
+    }
+
+    breakdownLines.push(`• ${escapeHtml(voter.fullName)} voted for ${targetDisplay}`);
   }
 
-  // Find max votes
+  // Find target with maximum votes
   let maxVotes = 0;
   let topTarget = null;
   let isTie = false;
@@ -844,15 +1020,13 @@ async function resolveVotingPhase(session, api) {
 
   // Check if tie, skip won, or no majority
   if (isTie || !topTarget || topTarget === 'skip') {
+    const outcomeNote = isTie ? '⚖️ <b>Vote was tied!</b> No player was eliminated.' : '⚪ <b>The majority voted to Skip!</b> No player was eliminated.';
     const tieMessage = [
-      `✦ <b>VOTING RESULTS — ROUND ${session.roundNumber}</b>`,
-      '<blockquote>',
-      isTie
-        ? '⚖️ <b>Vote was tied!</b> No player was eliminated.'
-        : '⚪ <b>The majority voted to Skip!</b> No player was eliminated.',
-      '',
-      'Proceeding to the next round of clues!',
-      '</blockquote>',
+      `🗳 <b>VOTING RESULTS (ROUND ${session.roundNumber}):</b>`,
+      '━━━━━━━━━━━━━━━━━━━━━',
+      breakdownLines.join('\n'),
+      '━━━━━━━━━━━━━━━━━━━━━',
+      `<blockquote>${outcomeNote}\nProceeding to the next round of clues!</blockquote>`,
       '',
       DEV_FOOTER,
     ].join('\n');
@@ -870,129 +1044,159 @@ async function resolveVotingPhase(session, api) {
     session.status = 'clues';
     session.turnOrder = session.players.filter((p) => p.isAlive).map((p) => p.userId);
     session.currentTurnIndex = 0;
+    session.clues.clear();
+
+    const dashboardText = renderLiveDashboardText(session, 60);
+    try {
+      const sent = await api.sendMessage(session.chatId, dashboardText, {
+        parse_mode: 'HTML',
+        link_preview_options: { is_disabled: true },
+        disable_web_page_preview: true,
+      });
+      session.dashboardMessageId = sent.message_id;
+    } catch {}
+
     await promptNextClueTurn(session, api);
     return;
   }
 
-  // A player was selected for elimination
+  // Elimination
   const eliminatedUserId = Number(topTarget);
   const eliminatedPlayer = session.players.find((p) => p.userId === eliminatedUserId);
 
   if (!eliminatedPlayer) {
-    // Fallback if player not found
     session.roundNumber++;
     session.status = 'clues';
     session.currentTurnIndex = 0;
+    session.clues.clear();
     await promptNextClueTurn(session, api);
     return;
   }
 
   eliminatedPlayer.isAlive = false;
-  if (!session.eliminatedPlayers) session.eliminatedPlayers = new Set();
-  session.eliminatedPlayers.add(eliminatedUserId);
+  const isEliminatedImposter = session.imposterIds.includes(eliminatedUserId);
 
-  // Check if eliminated player is the Imposter
-  if (eliminatedUserId === session.imposterId) {
-    const winMsg = [
-      `✦ <b>VOTING RESULTS — ROUND ${session.roundNumber}</b>`,
-      '<blockquote>',
-      `🗳 <b>${escapeHtml(eliminatedPlayer.fullName)}</b> received the most votes (${maxVotes} votes) and was eliminated!`,
-      '',
-      '🎉 <b>THEY WERE THE IMPOSTER!</b>',
-      'The Civilians successfully uncovered the imposter!',
-      '</blockquote>',
-    ].join('\n');
+  const elimLine = isEliminatedImposter
+    ? `🚨 <b>${escapeHtml(eliminatedPlayer.fullName)}</b> was voted out! (Role: <b>Imposter</b> 😈)`
+    : `🚨 <b>${escapeHtml(eliminatedPlayer.fullName)}</b> was voted out! (Role: <b>Civilian</b> 💔)`;
 
-    await finalizeUndercoverGame(session, api, 'civilians', winMsg);
-    return;
-  }
-
-  // A Civilian was eliminated
-  const aliveCivilians = session.players.filter((p) => p.isAlive && p.userId !== session.imposterId);
-
-  const elimMsg = [
-    `✦ <b>VOTING RESULTS — ROUND ${session.roundNumber}</b>`,
-    '<blockquote>',
-    `🗳 <b>${escapeHtml(eliminatedPlayer.fullName)}</b> received the most votes (${maxVotes} votes) and was eliminated!`,
-    '',
-    '💔 <b>THEY WERE AN INNOCENT CIVILIAN!</b>',
-    `Remaining Civilians: <b>${aliveCivilians.length}</b>`,
-    '</blockquote>',
+  const elimMessage = [
+    `🗳 <b>VOTING RESULTS (ROUND ${session.roundNumber}):</b>`,
+    '━━━━━━━━━━━━━━━━━━━━━',
+    breakdownLines.join('\n'),
+    '━━━━━━━━━━━━━━━━━━━━━',
+    `<blockquote>${elimLine}</blockquote>`,
     '',
     DEV_FOOTER,
   ].join('\n');
 
   try {
-    await api.sendMessage(session.chatId, elimMsg, {
+    await api.sendMessage(session.chatId, elimMessage, {
       parse_mode: 'HTML',
       link_preview_options: { is_disabled: true },
       disable_web_page_preview: true,
     });
   } catch {}
 
-  // Win condition check: If alive civilians <= 1, Imposter wins!
-  if (aliveCivilians.length <= 1) {
-    const imposterPlayer = session.players.find((p) => p.userId === session.imposterId);
-    const imposterWinMsg = [
-      '✦ <b>GAME OVER — IMPOSTER VICTORY!</b>',
-      '<blockquote>',
-      '😈 The Civilians failed to uncover the Imposter in time!',
-      `The Imposter was: <b>${escapeHtml(imposterPlayer?.fullName || 'Imposter')}</b>!`,
-      `The secret word was: <b>${escapeHtml(session.secretWord)}</b> (${escapeHtml(session.category)})`,
-      '</blockquote>',
-    ].join('\n');
+  // Check Win / Loss Conditions
+  const aliveImposters = session.players.filter((p) => p.isAlive && session.imposterIds.includes(p.userId));
+  const aliveCivilians = session.players.filter((p) => p.isAlive && !session.imposterIds.includes(p.userId));
 
-    await finalizeUndercoverGame(session, api, 'imposter', imposterWinMsg);
+  // Condition 1: All Imposters Eliminated -> Civilians Win!
+  if (aliveImposters.length === 0) {
+    await finalizeUndercoverGame(
+      session,
+      api,
+      'civilians',
+      '🎉 <b>ALL IMPOSTERS HAVE BEEN UNCOVERED!</b>\nThe Civilians successfully identified and eliminated all imposters!'
+    );
     return;
   }
 
-  // Continue to next clue round
+  // Condition 2: Imposters equal or outnumber Civilians -> Imposters Win!
+  if (aliveImposters.length >= aliveCivilians.length) {
+    const imposterNames = session.players
+      .filter((p) => session.imposterIds.includes(p.userId))
+      .map((p) => userLink(p.userId, p.fullName))
+      .join(', ');
+
+    await finalizeUndercoverGame(
+      session,
+      api,
+      'imposters',
+      `😈 <b>IMPOSTER VICTORY!</b>\nThe Imposters equal or outnumber the Civilians and seize control!\nImposters: ${imposterNames}`
+    );
+    return;
+  }
+
+  // Round continues
   session.roundNumber++;
   session.status = 'clues';
   session.turnOrder = session.players.filter((p) => p.isAlive).map((p) => p.userId);
   session.currentTurnIndex = 0;
+  session.clues.clear();
+
+  const dashboardText = renderLiveDashboardText(session, 60);
+  try {
+    const sent = await api.sendMessage(session.chatId, dashboardText, {
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      disable_web_page_preview: true,
+    });
+    session.dashboardMessageId = sent.message_id;
+  } catch {}
+
   await promptNextClueTurn(session, api);
 }
 
 /**
- * Finalize the game session, award Bits, update stats, and clean up.
+ * Finalize the game session, award pot payouts, update stats, and clean up.
  */
 async function finalizeUndercoverGame(session, api, winnerType, outcomeText, guessedWord = false) {
   session.status = 'ended';
 
-  const imposterPlayer = session.players.find((p) => p.userId === session.imposterId);
-  const civilianPlayers = session.players.filter((p) => p.userId !== session.imposterId);
+  const imposterPlayers = session.players.filter((p) => session.imposterIds.includes(p.userId));
+  const civilianPlayers = session.players.filter((p) => !session.imposterIds.includes(p.userId));
 
   let winners = [];
   let losers = [];
 
   if (winnerType === 'civilians') {
     winners = civilianPlayers.filter((p) => p.isAlive);
-    losers = [imposterPlayer, ...civilianPlayers.filter((p) => !p.isAlive)].filter(Boolean);
+    losers = [...imposterPlayers, ...civilianPlayers.filter((p) => !p.isAlive)];
   } else {
-    winners = imposterPlayer ? [imposterPlayer] : [];
+    // Imposter victory
+    winners = imposterPlayers.filter((p) => p.isAlive);
+    if (winners.length === 0) winners = imposterPlayers; // fallback if all died
     losers = civilianPlayers;
   }
 
-  // Atomically record stats and payout Bits via db
+  // Wagering pot calculation: divide pot equally among alive winners
+  const pot = Math.max(0, Number(session.pot || 0));
+  const payoutPerWinner = winners.length > 0 ? Math.floor(pot / winners.length) : 0;
+
+  // Record stats and distribute pot
   await recordUndercoverResult({
     winners,
     losers,
-    imposterId: session.imposterId,
+    imposterIds: session.imposterIds,
     guessedWord,
     chatId: session.chatId,
+    payoutPerWinner,
   });
 
   const winnerNames = winners.map((w) => userLink(w.userId, w.fullName)).join(', ') || 'None';
-  const rewardNote = winnerType === 'imposter' ? '+150 ⌬ Bits' : '+60 ⌬ Bits each';
+  const imposterList = imposterPlayers.map((p) => userLink(p.userId, p.fullName)).join(', ');
 
   const finalCard = [
-    '✦ <b>UNDERCOVER — MATCH CONCLUDED</b> ✦',
+    '✦ <b>IMPOSTER — MATCH CONCLUDED</b> ✦',
     '<blockquote>',
     outcomeText,
     '',
     `Secret Word: <b>${escapeHtml(session.secretWord)}</b> (${escapeHtml(session.category)})`,
-    `👑 <b>Winners:</b> ${winnerNames} (<b>${rewardNote}</b>)`,
+    `🎭 <b>Imposters:</b> ${imposterList}`,
+    `💰 <b>Total Pot Won:</b> <b>${pot} ⌬ Bits</b>`,
+    `👑 <b>Winners:</b> ${winnerNames} (<b>+${payoutPerWinner} ⌬ each</b>)`,
     '</blockquote>',
     '',
     DEV_FOOTER,
@@ -1006,7 +1210,7 @@ async function finalizeUndercoverGame(session, api, winnerType, outcomeText, gue
     });
   } catch {}
 
-  cleanUpGameSession(session.chatId);
+  await cleanUpGameSession(session.chatId, false);
 }
 
 // ----------------- Command & Lobby Callback Listeners -----------------
@@ -1042,7 +1246,7 @@ undercoverComposer.callbackQuery(/^uc_start_(.+)$/, async (ctx) => {
     });
   }
 
-  await ctx.answerCallbackQuery({ text: 'Starting Undercover game!' });
+  await ctx.answerCallbackQuery({ text: 'Starting Imposter game!' });
   await startUndercoverMatch(session, ctx.api);
 });
 
@@ -1066,13 +1270,12 @@ undercoverComposer.callbackQuery(/^uc_cancel_(.+)$/, async (ctx) => {
     });
   }
 
-  cleanUpGameSession(chatId);
-  await ctx.answerCallbackQuery({ text: 'Game cancelled.' });
+  await cleanUpGameSession(chatId, true);
+  await ctx.answerCallbackQuery({ text: 'Game cancelled. All bets refunded.' });
 
   try {
-    await ctx.editMessageText('✦ <b>UNDERCOVER</b>\n<blockquote>🚫 Game was cancelled.</blockquote>', {
+    await ctx.editMessageText('✦ <b>IMPOSTER</b>\n<blockquote>🚫 Game was cancelled. All stakes have been refunded.</blockquote>', {
       parse_mode: 'HTML',
     });
   } catch {}
 });
-
