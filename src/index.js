@@ -628,31 +628,6 @@ bot.command(['bits', 'balance'], executeBits);
 bot.command('give', executeGive);
 bot.command(['rich', 'topbits'], executeRich);
 
-// Callback query listener for force-join check button
-bot.callbackQuery('check_force_join', async (ctx) => {
-  const userId = ctx.from?.id;
-  const isMember = await checkChannelMembership(ctx.api, userId);
-
-  if (isMember) {
-    await ctx.answerCallbackQuery({ text: '✅ Verified! You can now use Kael in DMs.', show_alert: true });
-    try {
-      await ctx.editMessageText(
-        '<blockquote>✅ <b>MEMBERSHIP VERIFIED</b>\nWelcome to Kael! You now have full access to personal assistant features and daily rewards in DMs.</blockquote>',
-        {
-          parse_mode: 'HTML',
-          link_preview_options: { is_disabled: true },
-          disable_web_page_preview: true,
-        }
-      );
-    } catch {}
-  } else {
-    await ctx.answerCallbackQuery({
-      text: '⚠️ You have not joined @souldumpp yet! Please join the channel first.',
-      show_alert: true,
-    });
-  }
-});
-
 // Callback query listener for Economy Leaderboard view toggle
 bot.callbackQuery(/^bits_lb:(group|world):(.+)$/, async (ctx) => {
   const viewMode = ctx.match[1];
@@ -708,19 +683,100 @@ async function checkChannelMembership(api, userId) {
  */
 function buildForceJoinGate() {
   const text = [
-    '<blockquote>',
-    '🔒 <b>ACCESS REQUIRED</b>',
-    'You need to join our updates channel before accessing Kael\'s personal assistant and bonus rewards in DMs.',
-    '</blockquote>',
+    '<b>Access Required</b>',
+    '─────────────────────────────',
+    'To use Kael in direct messages, join our official channel:',
+    '',
+    'Updates, builds, and announcements are posted here.',
+    '',
+    DEV_FOOTER,
   ].join('\n');
 
   const keyboard = new InlineKeyboard()
-    .url('📢 Join @souldumpp', FORCE_JOIN_LINK)
+    .url('Join @souldumpp', FORCE_JOIN_LINK)
     .row()
-    .text('🔄 Check Membership', 'check_force_join');
+    .text('Verify / Check', 'check_sub');
 
   return { text, keyboard };
 }
+
+// ----------------- DM Subscription Guard Middleware -----------------
+bot.use(async (ctx, next) => {
+  // 1. DM Only restriction: groups bypass completely
+  if (ctx.chat?.type !== 'private') {
+    return next();
+  }
+
+  // 2. Whitelist bot owner (username or ID)
+  const senderUsername = (ctx.from?.username || '').toLowerCase();
+  const senderId = ctx.from?.id;
+  const ownerId = Number(process.env.OWNER_ID) || null;
+
+  if (senderUsername === 'ashenliving' || (ownerId && senderId === ownerId)) {
+    return next();
+  }
+
+  // 3. Allow game join deep links to execute without friction
+  const text = (ctx.message?.text || '').trim();
+  if (text.startsWith('/start')) {
+    const parts = text.split(/\s+/);
+    const payload = parts.length > 1 ? parts[1].trim() : '';
+    if (payload.startsWith('imp_join_') || payload.startsWith('uc_join_')) {
+      return next();
+    }
+  }
+
+  // Allow sub-check and imposter callback queries to proceed to their handlers
+  if (ctx.callbackQuery) {
+    const data = ctx.callbackQuery.data || '';
+    if (data === 'check_sub' || data === 'check_force_join' || data.startsWith('uc_') || data.startsWith('imp_')) {
+      return next();
+    }
+  }
+
+  // 4. Check membership
+  if (senderId) {
+    const isMember = await checkChannelMembership(ctx.api, senderId);
+    if (!isMember) {
+      const { text: gateText, keyboard: gateKb } = buildForceJoinGate();
+      if (ctx.callbackQuery) {
+        await ctx.answerCallbackQuery({
+          text: 'Please join @souldumpp first to continue.',
+          show_alert: true,
+        });
+        return;
+      }
+      await sendReply(ctx, gateText, {
+        reply_markup: gateKb,
+        parse_mode: 'HTML',
+        link_preview_options: { is_disabled: true },
+        disable_web_page_preview: true,
+      });
+      return;
+    }
+  }
+
+  return next();
+});
+
+// Callback query listener for force-join check button
+bot.callbackQuery(['check_sub', 'check_force_join'], async (ctx) => {
+  const userId = ctx.from?.id;
+  const isMember = await checkChannelMembership(ctx.api, userId);
+
+  if (isMember) {
+    await ctx.answerCallbackQuery({ text: 'Access granted.' });
+    try {
+      await ctx.deleteMessage().catch(() => {});
+    } catch {}
+    await executeStart(ctx);
+  } else {
+    await ctx.answerCallbackQuery({
+      text: 'Please join @souldumpp first to continue.',
+      show_alert: true,
+    });
+  }
+});
 
 // ----------------- Daily Bonus Command (/daily) -----------------
 
@@ -1044,97 +1100,37 @@ bot.on('business_message', (ctx) => handleIncomingMessage(ctx, true));
 async function registerCommandsWithRetry(retries = 3) {
   for (let i = 0; i < retries; i++) {
     try {
-      const defaultCommands = [
+      const commands = [
         { command: 'start', description: 'Overview and welcome intro' },
-        { command: 'daily', description: 'Claim daily reward' },
-        { command: 'help', description: 'Command manual and info' },
-        { command: 'bits', description: 'Check Bits balance' },
-        { command: 'give', description: 'Transfer Bits to another player' },
-        { command: 'rich', description: 'Wealth ranking leaderboard' },
-        { command: 'imposter', description: 'Start an Imposter match' },
-        { command: 'new4', description: 'Start 4-letter Word Seek match' },
-        { command: 'new5', description: 'Start 5-letter Word Seek match' },
-        { command: 'new6', description: 'Start 6-letter Word Seek match' },
-        { command: 'seeklb', description: 'Word Seek leaderboard' },
-        { command: 'johnmay', description: 'Start Keynesian contest or /duel' },
-        { command: 'duel', description: 'Start a Keynes bet arena' },
-        { command: 'johnmayleaderboard', description: 'Keynes contest leaderboard' },
-        { command: 'quiz', description: 'Start trivia quiz' },
-        { command: 'quizleaderboard', description: 'Quiz leaderboard' },
         { command: 'about', description: 'About Kael and credits' },
-        { command: 'mute', description: 'Pause auto-responses for 30m' },
-        { command: 'unmute', description: 'Resume auto-responses immediately' },
-        { command: 'toggle', description: 'Toggle 1-hour auto-response mute' },
-        { command: 'clear', description: 'Wipe chat memory' },
-      ];
-
-      const privateCommands = [
-        { command: 'start', description: 'Overview and welcome intro' },
-        { command: 'daily', description: 'Claim daily reward' },
-        { command: 'help', description: 'Command manual and info' },
-        { command: 'bits', description: 'Check Bits balance' },
+        { command: 'help', description: 'Command directory and guide' },
+        { command: 'bits', description: 'Check Bits balance and rank' },
         { command: 'give', description: 'Transfer Bits to another player' },
         { command: 'rich', description: 'Wealth ranking leaderboard' },
-        { command: 'new4', description: 'Start 4-letter Word Seek match' },
-        { command: 'new5', description: 'Start 5-letter Word Seek match' },
-        { command: 'new6', description: 'Start 6-letter Word Seek match' },
-        { command: 'seeklb', description: 'Word Seek leaderboard' },
-        { command: 'quiz', description: 'Start trivia quiz' },
-        { command: 'quizleaderboard', description: 'Quiz leaderboard' },
-        { command: 'johnmayleaderboard', description: 'Keynes contest leaderboard' },
-        { command: 'about', description: 'About Kael and credits' },
-        { command: 'clear', description: 'Wipe chat memory' },
-      ];
-
-      const adminCommands = [
-        { command: 'help', description: 'Command manual and info' },
-        { command: 'bits', description: 'Check Bits balance' },
-        { command: 'give', description: 'Transfer Bits to another player' },
-        { command: 'rich', description: 'Wealth ranking leaderboard' },
+        { command: 'daily', description: 'Claim 24-hour bonus' },
         { command: 'imposter', description: 'Start an Imposter match' },
-        { command: 'new4', description: 'Start 4-letter Word Seek match' },
-        { command: 'new5', description: 'Start 5-letter Word Seek match' },
-        { command: 'new6', description: 'Start 6-letter Word Seek match' },
+        { command: 'new4', description: '4-letter Word Seek match' },
+        { command: 'new5', description: '5-letter Word Seek match' },
+        { command: 'new6', description: '6-letter Word Seek match' },
         { command: 'seeklb', description: 'Word Seek leaderboard' },
-        { command: 'johnmay', description: 'Start Keynesian contest or /duel' },
-        { command: 'duel', description: 'Start a Keynes bet arena' },
-        { command: 'johnmayleaderboard', description: 'Keynes contest leaderboard' },
-        { command: 'quiz', description: 'Start trivia quiz' },
-        { command: 'quizleaderboard', description: 'Quiz leaderboard' },
-        { command: 'mute', description: 'Pause auto-responses for 30m' },
-        { command: 'unmute', description: 'Resume auto-responses immediately' },
-        { command: 'toggle', description: 'Toggle 1-hour auto-response mute' },
-        { command: 'clear', description: 'Wipe chat memory' },
-        { command: 'about', description: 'About Kael and credits' },
+        { command: 'johnmay', description: 'Start Keynesian average contest' },
+        { command: 'quiz', description: 'Start trivia contest arena' },
+        { command: 'mute', description: 'Pause auto-responses (Admin)' },
+        { command: 'unmute', description: 'Resume auto-responses (Admin)' },
+        { command: 'toggle', description: 'Toggle 1-hour quiet mode (Admin)' },
+        { command: 'clear', description: 'Wipe chat memory context (Admin)' },
       ];
 
-      const groupCommands = [
-        { command: 'help', description: 'Command manual and info' },
-        { command: 'bits', description: 'Check Bits balance' },
-        { command: 'give', description: 'Transfer Bits to another player' },
-        { command: 'rich', description: 'Wealth ranking leaderboard' },
-        { command: 'imposter', description: 'Start an Imposter match' },
-        { command: 'new4', description: 'Start 4-letter Word Seek match' },
-        { command: 'new5', description: 'Start 5-letter Word Seek match' },
-        { command: 'new6', description: 'Start 6-letter Word Seek match' },
-        { command: 'seeklb', description: 'Word Seek leaderboard' },
-        { command: 'johnmay', description: 'Start Keynesian contest or /duel' },
-        { command: 'duel', description: 'Start a Keynes bet arena' },
-        { command: 'johnmayleaderboard', description: 'Keynes contest leaderboard' },
-        { command: 'quiz', description: 'Start trivia quiz' },
-        { command: 'quizleaderboard', description: 'Quiz leaderboard' },
-      ];
-
-      await bot.api.setMyCommands(defaultCommands, {
+      await bot.api.setMyCommands(commands, {
         scope: { type: 'default' },
       });
-      await bot.api.setMyCommands(privateCommands, {
+      await bot.api.setMyCommands(commands, {
         scope: { type: 'all_private_chats' },
       });
-      await bot.api.setMyCommands(adminCommands, {
+      await bot.api.setMyCommands(commands, {
         scope: { type: 'all_chat_administrators' },
       });
-      await bot.api.setMyCommands(groupCommands, {
+      await bot.api.setMyCommands(commands, {
         scope: { type: 'all_group_chats' },
       });
       console.log('Telegram native command menus registered successfully.');
