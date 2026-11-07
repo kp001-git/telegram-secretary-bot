@@ -38,6 +38,8 @@ if (!config.telegramToken || !config.groqApiKey) {
 
 const bot = new Bot(config.telegramToken);
 
+export const DEV_FOOTER = 'dev: <a href="https://t.me/souldumpp">Soul</a>';
+
 // Track muted chats: string(chatId) -> muteExpiryTimestamp (ms)
 const mutedChats = new Map();
 
@@ -224,90 +226,102 @@ async function executeStart(ctx) {
   }
 
   const startText = [
-    '👋 *Hey, I\'m Kael.*',
+    '<b>Hey, I\'m Kael.</b>',
     'A 22-year-old observer of internet chaos and your personal AI companion.',
     'I track real-time facts, analyze dark mysteries, and chat casually without the corporate fluff.',
     '',
-    '👨‍💻 *Developer:* @souldumpp',
-    '💬 *For queries, custom bots, or collaborations:* DM @souldumpp',
+    DEV_FOOTER,
     '',
     'Type /help to view all available commands and features.',
   ].join('\n');
 
-  await sendReply(ctx, startText, { parse_mode: 'Markdown' });
+  await sendReply(ctx, startText, { parse_mode: 'HTML' });
 }
 
 async function executeAbout(ctx) {
   const aboutText = [
-    '🤖 *About Kael*',
-    '━━━━━━━━━━━━━━━━━━━━',
-    'Kael is an internet-native AI companion and secretary powered by Groq high-speed inference (`openai/gpt-oss-120b`), Tavily real-time web search, and SQLite persistent conversation memory.',
+    '<b>About Kael</b>',
+    '───────────────────────────────',
+    'Kael is an internet-native companion and group assistant powered by Groq high-speed inference, Tavily search, and persistent LibSQL memory.',
     '',
-    '🧠 *Personality:* Witty, nonchalant, analytical, and deeply inquisitive.',
-    '🌐 *Capabilities:* Real-time facts, crime/history deep dives, group chat assistance, and Telegram Business integration.',
+    '<b>Personality:</b> Witty, nonchalant, analytical.',
+    '<b>Capabilities:</b> Real-time search, interactive group games, and persistent conversation memory.',
     '',
-    '━━━━━━━━━━━━━━━━━━━━',
-    '👨‍💻 *Developer & Creator:* @souldumpp',
-    '📩 *Inquiries, Custom AI Bots & Support:* Contact @souldumpp',
+    DEV_FOOTER,
   ].join('\n');
 
-  await sendReply(ctx, aboutText, { parse_mode: 'Markdown' });
+  await sendReply(ctx, aboutText, { parse_mode: 'HTML' });
 }
 
 async function executeHelp(ctx) {
   const helpText = [
-    '📖 *Kael Help & Command Menu*',
-    '━━━━━━━━━━━━━━━━━━━━',
-    '*General Commands:*',
+    '<b>Kael Help & Manual</b>',
+    '───────────────────────────────',
+    '<b>General:</b>',
     '• /start — Overview and welcome intro',
-    '• /about — Learn more about Kael & tech stack',
-    '• /help — Display this command manual',
-    '• /status — Live system health (Groq latency, memory, uptime)',
+    '• /about — System architecture and tech stack',
+    '• /help — Command manual',
+    '• /bits — View balance and rank',
+    '• /give — Transfer Bits to another player',
+    '• /rich — Top Bits leaderboard',
     '',
-    '*Chat Controls (Admin in Groups):*',
-    '• /mute — Temporarily pause auto-responses for 30m',
-    '• /unmute — Resume auto-responses immediately',
-    '• /toggle — Toggle 1-hour auto-response mute on/off',
-    '• /clear — Wipe conversational memory for this chat',
+    '<b>Games:</b>',
+    '• /imposter — Start an Imposter match',
+    '• /new4, /new5, /new6 — Word Seek matches',
+    '• /seeklb — Word Seek leaderboard',
+    '• /johnmay — Keynesian contest arena',
+    '• /duel — 1v1 Keynes wager duel',
+    '• /quiz — Trivia contest arena',
     '',
-    '*Mini-Games:*',
-    '• /johnmay — Keynesian Beauty Contest (0–100)',
-    '• /johnmayleaderboard — Beauty contest leaderboard',
-    '• /quiz — Competitive 3-round trivia quiz arena',
-    '• /quizleaderboard — Quiz arena rankings',
+    '<b>Admin Controls:</b>',
+    '• /mute, /unmute — Group auto-response controls',
+    '• /toggle — Toggle 1-hour quiet mode',
+    '• /clear — Reset chat context',
     '',
-    '*Bits Economy (⌬):*',
-    '• /bits or /balance — View your Bits wallet & rank',
-    '• /rich or /topbits — Wealth ranking of top players',
-    '',
-    '━━━━━━━━━━━━━━━━━━━━',
-    '👨‍💻 *Developer:* @souldumpp',
-    '💬 *Need a custom Telegram bot or have questions?* DM @souldumpp',
+    DEV_FOOTER,
   ].join('\n');
 
-  await sendReply(ctx, helpText, { parse_mode: 'Markdown' });
+  await sendReply(ctx, helpText, { parse_mode: 'HTML' });
 }
 
 // ----------------- Admin Management Commands -----------------
 
 async function executeStatus(ctx) {
+  // 1. DM Only restriction
+  if (ctx.chat?.type !== 'private') {
+    return; // Silently ignore in group chats to prevent info leakage
+  }
+
+  // 2. Authorization check
+  const senderUsername = (ctx.from?.username || '').toLowerCase();
+  const senderId = ctx.from?.id;
+  const ownerId = Number(process.env.OWNER_ID) || null;
+
+  const isAuthorized =
+    senderUsername === 'ashenliving' ||
+    (ownerId && senderId === ownerId);
+
+  if (!isAuthorized) {
+    return ctx.reply('Unauthorized.');
+  }
+
   const uptimeStr = formatUptime(process.uptime());
   const heapUsedMb = (process.memoryUsage().heapUsed / 1024 / 1024).toFixed(2);
 
   const statusCard = [
-    '📊 *Kael System Diagnostics*',
-    '━━━━━━━━━━━━━━━━━━━━',
-    `⏱️ *Uptime:* ${uptimeStr}`,
-    `🤖 *Groq Model:* \`${config.modelName || 'openai/gpt-oss-120b'}\``,
-    `📡 *Last Groq Latency:* ${botMetrics.lastGroqLatencyMs}ms`,
-    `🧠 *Total LLM Calls:* ${botMetrics.totalLLMCalls}`,
-    `🔍 *Tavily Searches:* ${botMetrics.tavilySearchCount}`,
-    `💾 *Memory (Heap Used):* ${heapUsedMb} MB`,
-    '━━━━━━━━━━━━━━━━━━━━',
-    '👨‍💻 *Developer:* @souldumpp (Contact for bot inquiries)',
+    '<b>System Diagnostics</b>',
+    '───────────────────────────────',
+    `Uptime: ${uptimeStr}`,
+    `Model: <code>${config.modelName || 'openai/gpt-oss-120b'}</code>`,
+    `Last Groq Latency: ${botMetrics.lastGroqLatencyMs}ms`,
+    `Total LLM Calls: ${botMetrics.totalLLMCalls}`,
+    `Tavily Searches: ${botMetrics.tavilySearchCount}`,
+    `Memory (Heap Used): ${heapUsedMb} MB`,
+    '───────────────────────────────',
+    DEV_FOOTER,
   ].join('\n');
 
-  await sendReply(ctx, statusCard, { parse_mode: 'Markdown' });
+  await sendReply(ctx, statusCard, { parse_mode: 'HTML' });
 }
 
 async function executeMute(ctx) {
@@ -776,7 +790,7 @@ async function executeDaily(ctx) {
   }
 }
 
-bot.command('status', createAdminCommandHandler(executeStatus));
+bot.command('status', executeStatus);
 bot.command('mute', createAdminCommandHandler(executeMute));
 bot.command('unmute', createAdminCommandHandler(executeUnmute));
 bot.command('toggle', createAdminCommandHandler(executeToggle));
@@ -1033,7 +1047,6 @@ async function registerCommandsWithRetry(retries = 3) {
         { command: 'quiz', description: 'Start trivia quiz' },
         { command: 'quizleaderboard', description: 'Quiz leaderboard' },
         { command: 'about', description: 'About Kael and credits' },
-        { command: 'status', description: 'System diagnostics and health' },
         { command: 'mute', description: 'Pause auto-responses for 30m' },
         { command: 'unmute', description: 'Resume auto-responses immediately' },
         { command: 'toggle', description: 'Toggle 1-hour auto-response mute' },
@@ -1055,7 +1068,6 @@ async function registerCommandsWithRetry(retries = 3) {
         { command: 'quizleaderboard', description: 'Quiz leaderboard' },
         { command: 'johnmayleaderboard', description: 'Keynes contest leaderboard' },
         { command: 'about', description: 'About Kael and credits' },
-        { command: 'status', description: 'System diagnostics and health' },
         { command: 'clear', description: 'Wipe chat memory' },
       ];
 
@@ -1074,7 +1086,6 @@ async function registerCommandsWithRetry(retries = 3) {
         { command: 'johnmayleaderboard', description: 'Keynes contest leaderboard' },
         { command: 'quiz', description: 'Start trivia quiz' },
         { command: 'quizleaderboard', description: 'Quiz leaderboard' },
-        { command: 'status', description: 'System diagnostics and health' },
         { command: 'mute', description: 'Pause auto-responses for 30m' },
         { command: 'unmute', description: 'Resume auto-responses immediately' },
         { command: 'toggle', description: 'Toggle 1-hour auto-response mute' },
