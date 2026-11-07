@@ -49,13 +49,23 @@ function createMockCtx({
   username = 'alice',
   text = '',
   chatType = 'supergroup',
+  replyToMessageId = null,
   api = null,
 } = {}) {
   const mockApi = api || createMockApi();
+  const msgObj = {
+    message_id: Math.floor(Math.random() * 100000) + 1,
+    chat: { id: chatId },
+    text,
+    from: { id: userId, first_name: firstName, username },
+  };
+  if (replyToMessageId) {
+    msgObj.reply_to_message = { message_id: replyToMessageId };
+  }
   return {
     chat: { id: chatId, type: chatType, title: 'Test Gaming Arena' },
     from: { id: userId, first_name: firstName, username },
-    message: { message_id: Math.floor(Math.random() * 100000) + 1, chat: { id: chatId }, text, from: { id: userId, first_name: firstName, username } },
+    message: msgObj,
     api: mockApi,
     me: { username: 'Kaelg_Bot' },
     async reply(replyText, options = {}) {
@@ -185,6 +195,7 @@ async function runTests() {
       chatId: testChatId,
       hostUserId: '9001',
       hostName: 'Alice',
+      dashboardMessageId: 88888,
       status: 'clues',
       pot: 150,
       players: [
@@ -208,6 +219,7 @@ async function runTests() {
       userId: 9999,
       firstName: 'Spectator',
       text: 'Hey guys who do you think is the imposter?',
+      replyToMessageId: 88888,
       api: mockApi,
     });
 
@@ -216,18 +228,47 @@ async function runTests() {
     assert.strictEqual(session.currentTurnIndex, 0, 'Turn index should not advance for spectator message');
     assert.strictEqual(session.clues.size, 0, 'No clues should be logged');
 
+    // Active player (Alice = 9001) sends normal chatter WITHOUT replying to dashboard
+    const aliceBanterCtx = createMockCtx({
+      chatId: testChatId,
+      userId: 9001,
+      firstName: 'Alice',
+      text: 'Hold on let me think guys',
+      replyToMessageId: null, // NOT a reply to the dashboard!
+      api: mockApi,
+    });
+    const banterConsumed = await handleImposterTurnMessage(aliceBanterCtx);
+    assert.strictEqual(banterConsumed, false, 'Active player chatter without replying to dashboard must NOT be consumed');
+    assert.strictEqual(session.currentTurnIndex, 0, 'Turn index should still remain 0');
+    assert.strictEqual(session.clues.size, 0, 'No clues should be logged for unreplied banter');
+
     // Alive player out of turn (Bob = 9002 speaks during Alice's turn)
     const bobCtx = createMockCtx({
       chatId: testChatId,
       userId: 9002,
       firstName: 'Bob',
       text: 'Wait for my clue!',
+      replyToMessageId: 88888,
       api: mockApi,
     });
 
     const bobConsumed = await handleImposterTurnMessage(bobCtx);
     assert.strictEqual(bobConsumed, false, 'Message from player speaking out of turn must NOT be consumed');
     assert.strictEqual(session.currentTurnIndex, 0, 'Turn index should still remain 0');
+
+    // Active player (Alice = 9001) submits clue by properly replying to dashboard
+    const aliceClueCtx = createMockCtx({
+      chatId: testChatId,
+      userId: 9001,
+      firstName: 'Alice',
+      text: 'Found in cold places',
+      replyToMessageId: 88888,
+      api: mockApi,
+    });
+    const clueConsumed = await handleImposterTurnMessage(aliceClueCtx);
+    assert.strictEqual(clueConsumed, true, 'Active player replying to dashboard must be consumed as a clue');
+    assert.strictEqual(session.currentTurnIndex, 1, 'Turn index should advance to 1');
+    assert.strictEqual(session.clues.get(9001), 'Found in cold places', 'Clue should be recorded');
 
     await cleanUpGameSession(testChatId);
     console.log('✔ [Test 3] Spectator Chat Non-Interference: PASSED');

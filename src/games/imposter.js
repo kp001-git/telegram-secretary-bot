@@ -218,32 +218,36 @@ function buildLobbyKeyboard(chatId, botUsername, canStart = false) {
 /**
  * Render the single persistent Live Turn Dashboard card.
  */
-function renderLiveDashboardText(session, secondsLeft = 60) {
+function renderLiveDashboardText(session, secondsLeft = 90) {
   const lines = session.turnOrder.map((userId, idx) => {
     const player = session.players.find((p) => p.userId === userId);
     const pName = player ? player.fullName : 'Player';
     const clueEntry = session.clues.get(userId);
 
     if (clueEntry) {
-      return `${idx + 1}. ${escapeHtml(pName)}: "${escapeHtml(clueEntry)}" ✓`;
+      return `${idx + 1}. ${escapeHtml(pName)}: <i>"${escapeHtml(clueEntry)}"</i> ✓`;
     }
     if (idx === session.currentTurnIndex) {
-      return `${idx + 1}. ${escapeHtml(pName)}: Waiting (${secondsLeft}s remaining)...`;
+      return `${idx + 1}. ${escapeHtml(pName)}: <i>Waiting for reply...</i> (${secondsLeft}s)\n   ↳ <i>Reply to this card with your clue</i>`;
     }
     if (idx < session.currentTurnIndex) {
-      return `${idx + 1}. ${escapeHtml(pName)}: (Skipped)`;
+      return `${idx + 1}. ${escapeHtml(pName)}: <i>(Skipped)</i>`;
     }
-    return `${idx + 1}. ${escapeHtml(pName)}: Pending`;
+    return `${idx + 1}. ${escapeHtml(pName)}: <i>Pending</i>`;
   });
 
   const aliveCount = session.players.filter((p) => p.isAlive).length;
 
   return [
-    `<b>Imposter — Round ${session.roundNumber}</b>`,
-    '━━━━━━━━━━━━━━━━━━━━',
+    `<b>IMPOSTER</b> — Round ${session.roundNumber}`,
+    '───────────────────────────────',
+    `Category: <b>${escapeHtml(session.category || 'General')}</b>`,
+    `Pot: <b>${session.pot} ⌬ Bits</b> · Survivors: <b>${aliveCount}</b>`,
+    '',
+    '<b>Clues:</b>',
     lines.join('\n'),
-    '━━━━━━━━━━━━━━━━━━━━',
-    `Pot: ${session.pot} ⌬ Bits | Remaining: ${aliveCount} players`,
+    '───────────────────────────────',
+    '<i>Spectators and dead players may chat freely.</i>',
     '',
     DEV_FOOTER,
   ].join('\n');
@@ -545,12 +549,21 @@ export async function startImposterMatch(session, api) {
     if (isImposter) {
       const imposterCard = [
         '<b>Role: Imposter</b>',
-        `Category: ${escapeHtml(session.category)}`,
+        `Category: <code>${escapeHtml(session.category)}</code>`,
+        '───────────────────────────────',
+        'You do not know the secret word.',
         '',
-        'You do not have the secret word. Listen to clues, blend in, and submit your guess when ready.',
+        '<b>How to play:</b>',
+        '1. Blend in by giving vague clues based on the category.',
+        '2. Listen closely to the clues given by Civilians.',
+        '',
+        '<b>Secondary Win Condition:</b>',
+        'You have <b>3 attempts</b> to guess the exact secret word. If you guess correctly in this chat at any point, your team wins immediately.',
+        '',
+        'Tap the button below whenever you want to submit a guess.',
       ].join('\n');
 
-      const guessKb = new InlineKeyboard().text('Make Secret Guess (3 Left)', `imp_guess_${session.gameId}`);
+      const guessKb = new InlineKeyboard().text('Submit Secret Guess (3 left)', `imp_guess_${session.gameId}`);
 
       try {
         await api.sendMessage(player.userId, imposterCard, {
@@ -565,9 +578,10 @@ export async function startImposterMatch(session, api) {
     } else {
       const civilianCard = [
         `<b>Secret Word:</b> <code>${escapeHtml(session.secretWord)}</code>`,
-        `Category: ${escapeHtml(session.category)}`,
-        '',
+        `Category: <code>${escapeHtml(session.category)}</code>`,
+        '───────────────────────────────',
         'Describe the word during your turn without making it too obvious.',
+        'Reply directly to the dashboard card in the group chat when it is your turn.',
       ].join('\n');
 
       try {
@@ -582,7 +596,31 @@ export async function startImposterMatch(session, api) {
     }
   }
 
-  // 4. Turn Order with First-Speaker Shield (Civilian ALWAYS speaks first in Round 1)
+  // 4. Match Launch Notification in Group (Tag/Mention all players)
+  const playerTags = session.players
+    .map((p) => userLink(p.userId, p.fullName))
+    .join(', ');
+
+  const matchStartNotice = [
+    '<b>Match Started</b>',
+    '───────────────────────────────',
+    'Roles have been dispatched in private messages.',
+    'Check your direct chat with Kael to view your secret assignment.',
+    '',
+    `Players: ${playerTags}`,
+  ].join('\n');
+
+  try {
+    await api.sendMessage(session.chatId, matchStartNotice, {
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      disable_web_page_preview: true,
+    });
+  } catch (noticeErr) {
+    console.warn(`[Imposter] Failed to send match start announcement: ${noticeErr.message}`);
+  }
+
+  // 5. Turn Order with First-Speaker Shield (Civilian ALWAYS speaks first in Round 1)
   const aliveOrder = session.players.filter((p) => p.isAlive).map((p) => p.userId);
   for (let i = aliveOrder.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
@@ -607,8 +645,8 @@ export async function startImposterMatch(session, api) {
   session.currentTurnIndex = 0;
   session.clues.clear();
 
-  // 5. Send Persistent Live Dashboard Card
-  const dashboardText = renderLiveDashboardText(session, 60);
+  // 6. Send Persistent Live Dashboard Card
+  const dashboardText = renderLiveDashboardText(session, 90);
   try {
     const sent = await api.sendMessage(session.chatId, dashboardText, {
       parse_mode: 'HTML',
@@ -656,7 +694,7 @@ async function promptNextClueTurn(session, api) {
     return;
   }
 
-  let secondsLeft = 60;
+  let secondsLeft = 90;
   scheduleDashboardUpdate(session, api, secondsLeft);
 
   // Countdown ticker: updates dashboard every 3 seconds to avoid rate limits
@@ -670,7 +708,7 @@ async function promptNextClueTurn(session, api) {
     scheduleDashboardUpdate(session, api, secondsLeft);
   }, 3000);
 
-  // 60-second turn timeout
+  // 90-second turn timeout
   session.turnTimer = setTimeout(async () => {
     try {
       if (session.turnTicker) {
@@ -702,12 +740,13 @@ async function promptNextClueTurn(session, api) {
     } catch (timeoutErr) {
       console.error('[Imposter] Error handling clue timeout:', timeoutErr.message);
     }
-  }, 60 * 1000);
+  }, 90 * 1000);
 }
 
 /**
  * Handle incoming chat message in group during clue phase.
- * Updates dashboard inline with clue quote and ✅ checkmark.
+ * Updates dashboard inline with clue quote and ✓ checkmark.
+ * Requires direct reply to the active dashboard message to prevent accidental clues.
  */
 export async function handleImposterTurnMessage(ctx) {
   const chatId = String(ctx.chat.id);
@@ -720,6 +759,13 @@ export async function handleImposterTurnMessage(ctx) {
   const currentUserId = session.turnOrder[session.currentTurnIndex];
   if (senderId !== currentUserId) {
     // Non-active players or spectators can chat freely without interfering
+    return false;
+  }
+
+  // Strict Reply-To Validation: message must reply to the active dashboard card
+  const replyToMsgId = ctx.message?.reply_to_message?.message_id;
+  if (session.dashboardMessageId && replyToMsgId !== session.dashboardMessageId) {
+    // Banter or normal message without replying to the dashboard is ignored as a clue
     return false;
   }
 
@@ -830,7 +876,7 @@ export async function handleImposterGuess(ctx) {
   session.imposterGuessesLeft.set(userId, Math.max(0, curLeft));
 
   if (curLeft > 0) {
-    const guessKb = new InlineKeyboard().text(`Make Secret Guess (${curLeft} Left)`, `imp_guess_${session.gameId}`);
+    const guessKb = new InlineKeyboard().text(`Submit Secret Guess (${curLeft} left)`, `imp_guess_${session.gameId}`);
     await ctx.reply(
       `Incorrect guess. ${curLeft} attempt(s) remaining.`,
       { parse_mode: 'HTML', reply_markup: guessKb }
@@ -858,11 +904,13 @@ async function initiateVotingPhase(session, api) {
   const alivePlayers = session.players.filter((p) => p.isAlive);
 
   const groupAnnounce = [
-    `<b>Imposter — Round ${session.roundNumber} Voting</b>`,
-    '━━━━━━━━━━━━━━━━━━━━',
-    `Voting in progress (0/${alivePlayers.length} submitted). Check your DM.`,
-    'Closes in 60 seconds.',
-    '━━━━━━━━━━━━━━━━━━━━',
+    `<b>IMPOSTER</b> — Round ${session.roundNumber} Voting`,
+    '───────────────────────────────',
+    'Clue phase concluded.',
+    '',
+    'Open private messages with Kael to cast your vote.',
+    `Progress: <b>0/${alivePlayers.length}</b> votes submitted (60s remaining)`,
+    '',
     DEV_FOOTER,
   ].join('\n');
 
@@ -955,11 +1003,13 @@ imposterComposer.callbackQuery(/^(?:imp|uc)_vote_([^_]+)_(.+)$/, async (ctx) => 
 
   try {
     const groupText = [
-      `<b>Imposter — Round ${session.roundNumber} Voting</b>`,
-      '━━━━━━━━━━━━━━━━━━━━',
-      `Voting in progress (${votesCount}/${aliveCount} submitted). Check your DM.`,
-      'Closes in 60 seconds.',
-      '━━━━━━━━━━━━━━━━━━━━',
+      `<b>IMPOSTER</b> — Round ${session.roundNumber} Voting`,
+      '───────────────────────────────',
+      'Clue phase concluded.',
+      '',
+      'Open private messages with Kael to cast your vote.',
+      `Progress: <b>${votesCount}/${aliveCount}</b> votes submitted (60s remaining)`,
+      '',
       DEV_FOOTER,
     ].join('\n');
 
@@ -1058,7 +1108,7 @@ export async function resolveVotingPhase(session, api) {
     session.currentTurnIndex = 0;
     session.clues.clear();
 
-    const dashboardText = renderLiveDashboardText(session, 60);
+    const dashboardText = renderLiveDashboardText(session, 90);
     try {
       const sent = await api.sendMessage(session.chatId, dashboardText, {
         parse_mode: 'HTML',
@@ -1148,7 +1198,7 @@ export async function resolveVotingPhase(session, api) {
   session.currentTurnIndex = 0;
   session.clues.clear();
 
-  const dashboardText = renderLiveDashboardText(session, 60);
+  const dashboardText = renderLiveDashboardText(session, 90);
   try {
     const sent = await api.sendMessage(session.chatId, dashboardText, {
       parse_mode: 'HTML',
