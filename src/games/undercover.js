@@ -141,7 +141,7 @@ function renderLobbyCard(session) {
   const hostDisplay = userLink(session.hostUserId, session.hostName);
 
   return [
-    '✦ <b>UNDERCOVER</b> • <i>Imposter Mystery</i>',
+    '✦ <b>IMPOSTER</b> • <i>Secret Word Mystery</i>',
     '<blockquote>',
     `<b>Host:</b> ${hostDisplay}`,
     '<b>Rules:</b> 1 Imposter is among you who does NOT know the secret word. Everyone gives clues, then votes to eliminate the imposter!',
@@ -183,14 +183,14 @@ export async function startUndercoverLobby(ctx) {
   const isGroup = ctx.chat.type === 'group' || ctx.chat.type === 'supergroup';
 
   if (!isGroup) {
-    await ctx.reply('⚠️ Undercover can only be played in group chats. Add Kael to your group and type /undercover to start!', {
+    await ctx.reply('⚠️ Imposter can only be played in group chats. Add Kael to your group and type /imposter to start!', {
       reply_parameters: { message_id: ctx.message?.message_id },
     });
     return;
   }
 
   if (activeUndercoverGames.has(chatId)) {
-    await ctx.reply('⚠️ There is already an active Undercover game in this chat! Complete or cancel it first.', {
+    await ctx.reply('⚠️ There is already an active Imposter game in this chat! Complete or cancel it first.', {
       reply_parameters: { message_id: ctx.message?.message_id },
     });
     return;
@@ -305,7 +305,7 @@ export async function handleUndercoverJoin(ctx, chatId) {
 
   // Confirm in DM
   await ctx.reply(
-    `✅ <b>You joined the Undercover game!</b>\n<blockquote>When the host starts the match, your secret role and instructions will be sent right here. Head back to the group chat!</blockquote>\n\n${DEV_FOOTER}`,
+    `✅ <b>You joined the Imposter game!</b>\n<blockquote>When the host starts the match, your secret role and instructions will be sent right here. Head back to the group chat!</blockquote>\n\n${DEV_FOOTER}`,
     {
       parse_mode: 'HTML',
       link_preview_options: { is_disabled: true },
@@ -1011,7 +1011,7 @@ async function finalizeUndercoverGame(session, api, winnerType, outcomeText, gue
 
 // ----------------- Command & Lobby Callback Listeners -----------------
 
-undercoverComposer.command(['undercover', 'uc', 'spyfall'], async (ctx) => {
+undercoverComposer.command(['imposter', 'undercover', 'uc', 'spyfall'], async (ctx) => {
   await startUndercoverLobby(ctx);
 });
 
