@@ -57,6 +57,7 @@ await db.execute(`
     host_name TEXT,
     status TEXT DEFAULT 'open',
     is_automated INTEGER DEFAULT 0,
+    bet_amount INTEGER DEFAULT 0,
     created_at INTEGER NOT NULL
   );
 `);
@@ -237,6 +238,17 @@ async function seedImposterWords() {
 }
 
 seedImposterWords();
+
+// Safe column migration for existing active_keynes_games tables
+try {
+  await db.execute('ALTER TABLE active_keynes_games ADD COLUMN bet_amount INTEGER DEFAULT 0;');
+  console.log('[Migration] Added bet_amount column to active_keynes_games.');
+} catch (err) {
+  // Ignore error if column already exists
+  if (!err.message?.includes('duplicate column name')) {
+    console.warn('[Migration] Note on active_keynes_games migration:', err.message);
+  }
+}
 
 // Safe column migration for existing user_economy tables
 try {

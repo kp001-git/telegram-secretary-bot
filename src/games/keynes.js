@@ -452,11 +452,7 @@ export async function finalizeGameSession(session, api) {
 
     // If nobody participated (0 picks) and it's an hourly / automated drop, silently delete message to prevent clutter
     if (currentCount === 0 && isHourly && session.messageId) {
-      try {
-        await api.deleteMessage(session.chatId, session.messageId);
-      } catch (delErr) {
-        console.error('Failed to delete empty automated Keynes game message:', delErr.message);
-      }
+      await api.deleteMessage(session.chatId, session.messageId).catch(() => {});
       return;
     }
 
@@ -697,11 +693,7 @@ export async function createGameSession(api, { chatId, hostUserId = null, hostNa
 
       if (pickCount === 0) {
         if (oldSession.messageId) {
-          try {
-            await api.deleteMessage(oldSession.chatId, oldSession.messageId);
-          } catch (delErr) {
-            console.error('Failed to pre-delete open empty Keynes drop message:', delErr.message);
-          }
+          await api.deleteMessage(oldSession.chatId, oldSession.messageId).catch(() => {});
         }
         oldSession.status = 'closed';
         await updateActiveKeynesGameStatus(oldSession.gameId, 'closed');
