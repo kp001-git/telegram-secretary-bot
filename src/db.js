@@ -1201,6 +1201,54 @@ export async function getWordSeekLeaderboard(chatId, type = 'group') {
   }
 }
 
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS chat_mute_settings (
+    chat_id TEXT PRIMARY KEY,
+    mute_until INTEGER DEFAULT 0,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+`);
+
+/**
+ * Set chat mute expiry in database (milliseconds timestamp).
+ */
+export async function setChatMuteExpiry(chatId, expiryTimestamp) {
+  try {
+    await db.execute({
+      sql: `
+        INSERT INTO chat_mute_settings (chat_id, mute_until, updated_at)
+        VALUES (?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(chat_id) DO UPDATE SET
+          mute_until = excluded.mute_until,
+          updated_at = CURRENT_TIMESTAMP
+      `,
+      args: [String(chatId), Number(expiryTimestamp) || 0],
+    });
+  } catch (err) {
+    console.error(`[Mute DB] Failed to set mute expiry for ${chatId}:`, err.message);
+  }
+}
+
+/**
+ * Get chat mute expiry timestamp in milliseconds.
+ */
+export async function getChatMuteExpiry(chatId) {
+  try {
+    const res = await db.execute({
+      sql: 'SELECT mute_until FROM chat_mute_settings WHERE chat_id = ?',
+      args: [String(chatId)],
+    });
+    if (res.rows && res.rows.length > 0) {
+      return Number(res.rows[0].mute_until) || 0;
+    }
+    return 0;
+  } catch (err) {
+    console.error(`[Mute DB] Failed to get mute expiry for ${chatId}:`, err.message);
+    return 0;
+  }
+}
+
+
 
 
 

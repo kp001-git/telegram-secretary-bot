@@ -13,6 +13,8 @@ import {
   findUserEconomy,
   transferBitsAtomic,
   claimDailyReward,
+  setChatMuteExpiry,
+  getChatMuteExpiry,
 } from './db.js';
 import { generateResponse, botMetrics } from './llm.js';
 import { keynesComposer, dropHourlyGames, restoreActiveGamesOnStartup } from './games/keynes.js';
@@ -50,13 +52,21 @@ const businessOwnerCache = new Map();
 
 /**
  * Check whether a chat currently has an active mute timer.
+ * Checks in-memory cache first, falling back to database if not present.
  */
-function isChatMuted(chatId) {
+async function isChatMuted(chatId) {
   const idStr = String(chatId);
-  const expiry = mutedChats.get(idStr);
-  if (!expiry) return false;
+  let expiry = mutedChats.get(idStr);
+
+  if (expiry === undefined) {
+    expiry = await getChatMuteExpiry(idStr);
+    mutedChats.set(idStr, expiry);
+  }
+
+  if (!expiry || expiry <= 0) return false;
   if (Date.now() > expiry) {
-    mutedChats.delete(idStr);
+    mutedChats.set(idStr, 0);
+    await setChatMuteExpiry(idStr, 0);
     return false;
   }
   return true;
@@ -299,8 +309,7 @@ async function executeHelp(ctx) {
     '• /daily ── Claim 24-hour bonus',
     '',
     '<b>ADMIN CONTROLS</b>',
-    '• /mute · /unmute ── Manage auto-responses',
-    '• /toggle ── 1-hour quiet mode',
+    '• /toggle [duration] ── Pause or resume auto-responses',
     '• /clear ── Reset conversation context',
     '',
     DEV_FOOTER,
@@ -355,27 +364,127 @@ async function executeStatus(ctx) {
   });
 }
 
-async function executeMute(ctx) {
-  const chatId = String(getChatId(ctx));
-  mutedChats.set(chatId, Date.now() + 30 * 60 * 1000);
-  await sendReply(ctx, '🔇 Kael auto-responses paused for 30 minutes in this chat.');
-}
+/**
+ * Parse duration string (e.g. "30s", "15m", "2h", "1d", "45") into milliseconds and human-readable label.
+ */
+function parseMuteDuration(argStr) {
+  const raw = (argStr || '').trim().toLowerCase();
+  if (!raw) {
+    return { durationMs: 60 * 60 * 1000, formatted: '60 minutes' };
+  }
 
-async function executeUnmute(ctx) {
-  const chatId = String(getChatId(ctx));
-  mutedChats.delete(chatId);
-  await sendReply(ctx, '🔊 Kael auto-responses resumed.');
+  const match = raw.match(/^(\d+)\s*(s|m|h|d)?$/i);
+  if (!match) return null;
+
+  const val = parseInt(match[1], 10);
+  if (isNaN(val) || val <= 0) return null;
+
+  const unit = (match[2] || 'm').toLowerCase();
+  let durationMs = 0;
+  let formatted = '';
+
+  switch (unit) {
+    case 's':
+      durationMs = val * 1000;
+      formatted = `${val} ${val === 1 ? 'second' : 'seconds'}`;
+      break;
+    case 'm':
+      durationMs = val * 60 * 1000;
+      formatted = `${val} ${val === 1 ? 'minute' : 'minutes'}`;
+      break;
+    case 'h':
+      durationMs = val * 60 * 60 * 1000;
+      formatted = `${val} ${val === 1 ? 'hour' : 'hours'}`;
+      break;
+    case 'd':
+      durationMs = val * 24 * 60 * 60 * 1000;
+      formatted = `${val} ${val === 1 ? 'day' : 'days'}`;
+      break;
+    default:
+      return null;
+  }
+
+  // Cap at 30 days
+  const maxMs = 30 * 24 * 60 * 60 * 1000;
+  if (durationMs > maxMs) {
+    durationMs = maxMs;
+    formatted = '30 days';
+  }
+
+  return { durationMs, formatted };
 }
 
 async function executeToggle(ctx) {
-  const chatId = String(getChatId(ctx));
-  if (isChatMuted(chatId)) {
-    mutedChats.delete(chatId);
-    await sendReply(ctx, '🔊 Kael auto-responses resumed.');
-  } else {
-    mutedChats.set(chatId, Date.now() + 60 * 60 * 1000);
-    await sendReply(ctx, '🔇 Kael auto-responses paused for 60 minutes in this chat.');
+  // 1. Group Only: Ignore in private chats
+  if (ctx.chat?.type === 'private') {
+    return;
   }
+
+  // 2. Admin Only: Verify sender is group administrator or creator
+  const authorized = await isAdmin(ctx);
+  if (!authorized) {
+    await sendReply(ctx, '⚠️ Only chat administrators can use this command.');
+    return;
+  }
+
+  const chatId = String(getChatId(ctx));
+  const rawText = (ctx.match || ctx.message?.text || '').trim();
+  let args = '';
+  if (ctx.match !== undefined) {
+    args = String(ctx.match).trim();
+  } else {
+    const parts = rawText.split(/\s+/);
+    args = parts.slice(1).join(' ').trim();
+  }
+
+  const currentlyMuted = await isChatMuted(chatId);
+
+  // 3. Smart Toggle / Manual Unmute:
+  // If currently muted AND user calls /toggle without args OR with 'off' / 'resume' / '0'
+  const isOffCommand = ['off', 'resume', 'unmute', '0'].includes(args.toLowerCase());
+  if (currentlyMuted && (!args || isOffCommand)) {
+    mutedChats.set(chatId, 0);
+    await setChatMuteExpiry(chatId, 0);
+    const text = [
+      '<b>Quiet Mode Deactivated</b>',
+      '─────────────────────────────',
+      'Auto-responses resumed.',
+    ].join('\n');
+    await sendReply(ctx, text, { parse_mode: 'HTML' });
+    return;
+  }
+
+  // If chat is not muted but user passes 'off' or 'resume'
+  if (!currentlyMuted && isOffCommand) {
+    await sendReply(ctx, 'Quiet mode is not currently active in this chat.');
+    return;
+  }
+
+  // 4. Flexible Duration Parser (when enabling mute)
+  const parsed = parseMuteDuration(args);
+  if (!parsed) {
+    await sendReply(
+      ctx,
+      'Invalid duration. Use format: /toggle 10s, /toggle 15m, /toggle 2h, or /toggle 1d.'
+    );
+    return;
+  }
+
+  const expiry = Date.now() + parsed.durationMs;
+  mutedChats.set(chatId, expiry);
+  await setChatMuteExpiry(chatId, expiry);
+
+  // 5. Activation Response
+  const text = [
+    '<b>Quiet Mode Active</b>',
+    '─────────────────────────────',
+    `Auto-responses paused for <b>${parsed.formatted}</b>.`,
+    'Commands, games, and direct interactions remain fully active.',
+    '',
+    '<i>Run /toggle again to resume early.</i>',
+  ].join('\n');
+
+  await sendReply(ctx, text, { parse_mode: 'HTML' });
 }
 
 async function executeClear(ctx) {
@@ -883,9 +992,7 @@ async function executeDaily(ctx) {
 }
 
 bot.command('status', executeStatus);
-bot.command('mute', createAdminCommandHandler(executeMute));
-bot.command('unmute', createAdminCommandHandler(executeUnmute));
-bot.command('toggle', createAdminCommandHandler(executeToggle));
+bot.command('toggle', executeToggle);
 bot.command('clear', createAdminCommandHandler(executeClear));
 
 /**
@@ -915,30 +1022,7 @@ async function handleBusinessCommand(ctx, text) {
       await executeStatus(ctx);
       break;
     }
-    case 'mute': {
-      const authorized = await isAdmin(ctx);
-      if (!authorized) {
-        await sendReply(ctx, '⚠️ Only chat administrators can use this command.');
-        return;
-      }
-      await executeMute(ctx);
-      break;
-    }
-    case 'unmute': {
-      const authorized = await isAdmin(ctx);
-      if (!authorized) {
-        await sendReply(ctx, '⚠️ Only chat administrators can use this command.');
-        return;
-      }
-      await executeUnmute(ctx);
-      break;
-    }
     case 'toggle': {
-      const authorized = await isAdmin(ctx);
-      if (!authorized) {
-        await sendReply(ctx, '⚠️ Only chat administrators can use this command.');
-        return;
-      }
       await executeToggle(ctx);
       break;
     }
@@ -1047,7 +1131,7 @@ async function handleIncomingMessage(ctx, isBusiness = false) {
   }
 
   // Check if chat is currently muted
-  if (isChatMuted(chatId)) return;
+  if (await isChatMuted(chatId)) return;
 
   const formattedUserMessage = isGroup ? `${senderName}: ${text}` : text;
   await saveMessage(chatId, 'user', formattedUserMessage);
@@ -1136,9 +1220,7 @@ async function registerCommandsWithRetry(retries = 3) {
         { command: 'seeklb', description: 'Word Seek leaderboard' },
         { command: 'johnmay', description: 'Start Keynesian average contest' },
         { command: 'quiz', description: 'Start trivia contest arena' },
-        { command: 'mute', description: 'Pause auto-responses (Admin)' },
-        { command: 'unmute', description: 'Resume auto-responses (Admin)' },
-        { command: 'toggle', description: 'Toggle 1-hour quiet mode (Admin)' },
+        { command: 'toggle', description: 'Toggle quiet mode (e.g. /toggle 15m, /toggle 2h)' },
         { command: 'clear', description: 'Wipe chat memory context (Admin)' },
       ];
 
