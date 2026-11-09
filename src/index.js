@@ -17,11 +17,13 @@ import {
   getChatMuteExpiry,
   isKeynesEnabled,
   toggleKeynesDrop,
+  recordShippingCandidate,
 } from './db.js';
 import { generateResponse, botMetrics } from './llm.js';
 import { keynesComposer, dropHourlyGames, restoreActiveGamesOnStartup } from './games/keynes.js';
 import { quizComposer } from './games/quiz.js';
 import { wordSeekComposer, handleWordSeekGuess } from './games/wordseek.js';
+import { shippingComposer } from './games/shipping.js';
 import {
   imposterComposer,
   handleImposterJoin,
@@ -306,6 +308,9 @@ async function executeHelp(ctx) {
     '• /seeklb ── Word Seek leaderboard',
     '• /johnmay ── Keynesian average arena',
     '• /quiz ── Multi-round trivia arena',
+    '• /shipping ── Couple of the day',
+    '• /last ── Last chosen couples',
+    '• /mystats ── Your shipping stats',
     '',
     '<b>ECONOMY</b>',
     '• /bits ── Check wallet & standing',
@@ -791,6 +796,7 @@ bot.use(keynesComposer);
 bot.use(quizComposer);
 bot.use(wordSeekComposer);
 bot.use(imposterComposer);
+bot.use(shippingComposer);
 
 // Register Telegram command listeners
 bot.command('start', executeStart);
@@ -1126,9 +1132,17 @@ async function handleIncomingMessage(ctx, isBusiness = false) {
   const text = message.text.trim();
   const senderName = message.from?.first_name || 'User';
 
-  // Automatically track active group chats for automated hourly mini-game drops
+  // Automatically track active group chats for automated hourly mini-game drops & shipping candidates
   if (isGroup && !isBusiness) {
     trackActiveChat(chatId, message.chat.title || null, message.chat.type);
+    if (message.from && !message.from.is_bot) {
+      recordShippingCandidate(
+        chatId,
+        message.from.id,
+        message.from.username || null,
+        message.from.first_name || 'Player'
+      );
+    }
   }
 
   // Suppress replies to the bot owner's own business messages or bot's own messages
@@ -1276,6 +1290,9 @@ async function registerCommandsWithRetry(retries = 3) {
         { command: 'seeklb', description: 'Word Seek leaderboard' },
         { command: 'johnmay', description: 'Start Keynesian average contest' },
         { command: 'quiz', description: 'Start trivia contest arena' },
+        { command: 'shipping', description: 'Choose couple of the day' },
+        { command: 'last', description: 'Last chosen couples' },
+        { command: 'mystats', description: 'Your shipping stats' },
         { command: 'toggle', description: 'Toggle quiet mode (e.g. /toggle 15m, /toggle 2h)' },
         { command: 'togglekeynes', description: 'Toggle hourly Keynesian drops on/off' },
         { command: 'clear', description: 'Wipe chat memory context (Admin)' },

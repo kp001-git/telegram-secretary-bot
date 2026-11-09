@@ -1453,6 +1453,216 @@ export async function toggleKeynesDrop(chatId) {
   }
 }
 
+// ----------------- Shipping (Couple of the Day) Schema & Helpers -----------------
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS shipping_candidates (
+    chat_id TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    username TEXT,
+    first_name TEXT,
+    last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (chat_id, user_id)
+  );
+`);
+
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS shipping_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id TEXT NOT NULL,
+    user1_id INTEGER NOT NULL,
+    user1_name TEXT NOT NULL,
+    user2_id INTEGER NOT NULL,
+    user2_name TEXT NOT NULL,
+    shipped_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  );
+`);
+
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS shipping_user_stats (
+    user_id INTEGER NOT NULL,
+    chat_id TEXT NOT NULL,
+    times_chosen INTEGER DEFAULT 0,
+    PRIMARY KEY (user_id, chat_id)
+  );
+`);
+
+try {
+  await db.execute('CREATE INDEX IF NOT EXISTS idx_ship_hist_chat ON shipping_history(chat_id, shipped_at DESC);');
+} catch (e) {
+  // Index creation non-blocking
+}
+
+/**
+ * Upsert active chat member into shipping_candidates.
+ */
+export async function recordShippingCandidate(chatId, userId, username, firstName) {
+  try {
+    await db.execute({
+      sql: `
+        INSERT INTO shipping_candidates (chat_id, user_id, username, first_name, last_seen)
+        VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(chat_id, user_id) DO UPDATE SET
+          username = excluded.username,
+          first_name = excluded.first_name,
+          last_seen = CURRENT_TIMESTAMP
+      `,
+      args: [String(chatId), Number(userId), username || null, firstName || 'Player'],
+    });
+  } catch (err) {
+    console.error(`[Shipping DB] Failed to record candidate ${userId} in ${chatId}:`, err.message);
+  }
+}
+
+/**
+ * Get the latest couple chosen in this chat.
+ */
+export async function getLatestShipRecord(chatId) {
+  try {
+    const res = await db.execute({
+      sql: `
+        SELECT id, chat_id, user1_id, user1_name, user2_id, user2_name, shipped_at
+        FROM shipping_history
+        WHERE chat_id = ?
+        ORDER BY id DESC
+        LIMIT 1
+      `,
+      args: [String(chatId)],
+    });
+    if (res.rows && res.rows.length > 0) {
+      const r = res.rows[0];
+      return {
+        id: r.id,
+        chatId: r.chat_id,
+        user1Id: Number(r.user1_id),
+        user1Name: r.user1_name,
+        user2Id: Number(r.user2_id),
+        user2Name: r.user2_name,
+        shippedAt: r.shipped_at,
+      };
+    }
+    return null;
+  } catch (err) {
+    console.error(`[Shipping DB] Failed to get latest ship for ${chatId}:`, err.message);
+    return null;
+  }
+}
+
+/**
+ * Fetch all eligible candidates for a chat.
+ */
+export async function getShippingCandidates(chatId) {
+  try {
+    const res = await db.execute({
+      sql: 'SELECT user_id, username, first_name FROM shipping_candidates WHERE chat_id = ?',
+      args: [String(chatId)],
+    });
+    return (res.rows || []).map((r) => ({
+      userId: Number(r.user_id),
+      username: r.username,
+      firstName: r.first_name,
+    }));
+  } catch (err) {
+    console.error(`[Shipping DB] Failed to fetch candidates for ${chatId}:`, err.message);
+    return [];
+  }
+}
+
+/**
+ * Record a new couple in history and increment user times_chosen counters atomically.
+ */
+export async function recordNewShip(chatId, user1, user2) {
+  const statements = [
+    {
+      sql: `
+        INSERT INTO shipping_history (chat_id, user1_id, user1_name, user2_id, user2_name, shipped_at)
+        VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+      `,
+      args: [String(chatId), Number(user1.userId), String(user1.name), Number(user2.userId), String(user2.name)],
+    },
+    {
+      sql: `
+        INSERT INTO shipping_user_stats (user_id, chat_id, times_chosen)
+        VALUES (?, ?, 1)
+        ON CONFLICT(user_id, chat_id) DO UPDATE SET
+          times_chosen = shipping_user_stats.times_chosen + 1
+      `,
+      args: [Number(user1.userId), String(chatId)],
+    },
+    {
+      sql: `
+        INSERT INTO shipping_user_stats (user_id, chat_id, times_chosen)
+        VALUES (?, ?, 1)
+        ON CONFLICT(user_id, chat_id) DO UPDATE SET
+          times_chosen = shipping_user_stats.times_chosen + 1
+      `,
+      args: [Number(user2.userId), String(chatId)],
+    },
+  ];
+
+  try {
+    await db.batch(statements, 'write');
+  } catch (err) {
+    console.error(`[Shipping DB] Failed to record new ship in ${chatId}:`, err.message);
+    throw err;
+  }
+}
+
+/**
+ * Get recent shipping history for a chat.
+ */
+export async function getShippingHistory(chatId, limit = 10) {
+  try {
+    const res = await db.execute({
+      sql: `
+        SELECT user1_id, user1_name, user2_id, user2_name, shipped_at
+        FROM shipping_history
+        WHERE chat_id = ?
+        ORDER BY id DESC
+        LIMIT ?
+      `,
+      args: [String(chatId), Number(limit)],
+    });
+    return (res.rows || []).map((r) => ({
+      user1Id: Number(r.user1_id),
+      user1Name: r.user1_name,
+      user2Id: Number(r.user2_id),
+      user2Name: r.user2_name,
+      shippedAt: r.shipped_at,
+    }));
+  } catch (err) {
+    console.error(`[Shipping DB] Failed to fetch shipping history for ${chatId}:`, err.message);
+    return [];
+  }
+}
+
+/**
+ * Get personal shipping statistics for a user across all chats.
+ */
+export async function getUserShippingStats(userId) {
+  try {
+    const res = await db.execute({
+      sql: `
+        SELECT COUNT(DISTINCT chat_id) as total_chats,
+               COALESCE(SUM(times_chosen), 0) as total_times
+        FROM shipping_user_stats
+        WHERE user_id = ?
+      `,
+      args: [Number(userId)],
+    });
+    if (res.rows && res.rows.length > 0) {
+      return {
+        totalChats: Number(res.rows[0].total_chats) || 0,
+        totalTimes: Number(res.rows[0].total_times) || 0,
+      };
+    }
+    return { totalChats: 0, totalTimes: 0 };
+  } catch (err) {
+    console.error(`[Shipping DB] Failed to fetch user shipping stats for ${userId}:`, err.message);
+    return { totalChats: 0, totalTimes: 0 };
+  }
+}
+
+
 
 
 
