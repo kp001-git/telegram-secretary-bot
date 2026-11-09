@@ -1401,25 +1401,50 @@ imposterComposer.command(['imposter', 'imp', 'undercover', 'uc', 'spyfall'], asy
   await startImposterLobby(ctx);
 });
 
-imposterComposer.command(['cancelgame', 'uccancel', 'impcancel'], async (ctx) => {
+imposterComposer.command(['endimposter', 'stopimposter', 'cancelgame', 'uccancel', 'impcancel'], async (ctx) => {
+  // Scope: Group chats only
+  if (ctx.chat?.type === 'private') {
+    return;
+  }
+
   const chatId = String(ctx.chat.id);
   const session = activeImposterGames.get(chatId);
 
   if (!session) {
-    return ctx.reply('There is no active Imposter game in this chat.');
+    return ctx.reply('No active Imposter game in this chat.', {
+      reply_parameters: { message_id: ctx.message?.message_id },
+    });
   }
 
-  const userId = ctx.from.id;
-  const isHost = String(userId) === String(session.hostUserId);
+  const userId = ctx.from?.id;
+  const username = (ctx.from?.username || '').toLowerCase();
+  const ownerId = Number(process.env.OWNER_ID) || null;
+
+  // Permissions:
+  // 1. Bot owner (@ashenliving or process.env.OWNER_ID)
+  // 2. Lobby creator/host (session.hostUserId or session.hostId)
+  // 3. Group creator/admin
+  const isOwner = username === 'ashenliving' || (ownerId && userId === ownerId);
+  const isHost = userId && (String(userId) === String(session.hostUserId) || String(userId) === String(session.hostId));
   const isAdmin = await isGroupAdmin(ctx.api, chatId, userId);
 
-  if (!isHost && !isAdmin) {
-    return ctx.reply('Only the game host or group admins can cancel the game.');
+  if (!isOwner && !isHost && !isAdmin) {
+    return ctx.reply('Only admins or the game host can end the match.', {
+      reply_parameters: { message_id: ctx.message?.message_id },
+    });
   }
 
   await cleanUpGameSession(chatId, true);
-  await ctx.reply('Game cancelled. All stakes have been refunded.', {
+
+  const endCard = [
+    '<b>Imposter Game Cancelled</b>',
+    '─────────────────────────────',
+    'The match was terminated by host/admin.',
+  ].join('\n');
+
+  await ctx.reply(endCard, {
     parse_mode: 'HTML',
+    reply_parameters: { message_id: ctx.message?.message_id },
   });
 });
 
