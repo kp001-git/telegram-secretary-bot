@@ -123,14 +123,22 @@ await db.execute(`
 await db.execute(`
   CREATE TABLE IF NOT EXISTS word_seek_stats (
     user_id INTEGER NOT NULL,
-    chat_id INTEGER NOT NULL,
+    chat_id TEXT NOT NULL,
     username TEXT,
     full_name TEXT,
     points INTEGER DEFAULT 0,
     wins INTEGER DEFAULT 0,
-    PRIMARY KEY (user_id, chat_id)
+    mode INTEGER DEFAULT 5,
+    PRIMARY KEY (user_id, chat_id, mode)
   );
 `);
+
+// Migration to ensure mode column exists on existing word_seek_stats tables
+try {
+  await db.execute('ALTER TABLE word_seek_stats ADD COLUMN mode INTEGER DEFAULT 5');
+} catch (e) {
+  // Column already exists or table freshly created
+}
 
 await db.execute(`
   CREATE TABLE IF NOT EXISTS imposter_words (
@@ -1138,63 +1146,127 @@ export const recordUndercoverResult = recordImposterResult;
 
 
 /**
- * Atomically record points and wins for a user in Word Seek.
+ * Atomically record points and wins for a user in Word Seek (with mode: 4, 5, 6).
  */
-export async function recordWordSeekWin(userId, chatId, username, fullName, points) {
+export async function recordWordSeekWin(userId, chatId, username, fullName, points, mode = 5) {
   try {
     const cleanUsername = username ? String(username).trim() : null;
     const cleanFullName = fullName || 'Player';
     const earnedPoints = Math.max(0, parseInt(points, 10) || 0);
+    const wordMode = parseInt(mode, 10) || 5;
 
     await db.execute({
       sql: `
-        INSERT INTO word_seek_stats (user_id, chat_id, username, full_name, points, wins)
-        VALUES (?, ?, ?, ?, ?, 1)
-        ON CONFLICT(user_id, chat_id) DO UPDATE SET
+        INSERT INTO word_seek_stats (user_id, chat_id, username, full_name, points, wins, mode)
+        VALUES (?, ?, ?, ?, ?, 1, ?)
+        ON CONFLICT(user_id, chat_id, mode) DO UPDATE SET
           username = COALESCE(excluded.username, word_seek_stats.username),
           full_name = excluded.full_name,
           points = word_seek_stats.points + excluded.points,
           wins = word_seek_stats.wins + 1
       `,
-      args: [Number(userId), String(chatId), cleanUsername, cleanFullName, earnedPoints],
+      args: [Number(userId), String(chatId), cleanUsername, cleanFullName, earnedPoints, wordMode],
     });
   } catch (err) {
-    console.error('[WordSeek DB] Failed to record Word Seek win:', err.message);
+    // Fallback if table still has legacy 2-column primary key (user_id, chat_id)
+    try {
+      const cleanUsername = username ? String(username).trim() : null;
+      const cleanFullName = fullName || 'Player';
+      const earnedPoints = Math.max(0, parseInt(points, 10) || 0);
+      const wordMode = parseInt(mode, 10) || 5;
+
+      await db.execute({
+        sql: `
+          INSERT INTO word_seek_stats (user_id, chat_id, username, full_name, points, wins, mode)
+          VALUES (?, ?, ?, ?, ?, 1, ?)
+          ON CONFLICT(user_id, chat_id) DO UPDATE SET
+            username = COALESCE(excluded.username, word_seek_stats.username),
+            full_name = excluded.full_name,
+            points = word_seek_stats.points + excluded.points,
+            wins = word_seek_stats.wins + 1,
+            mode = excluded.mode
+        `,
+        args: [Number(userId), String(chatId), cleanUsername, cleanFullName, earnedPoints, wordMode],
+      });
+    } catch (innerErr) {
+      console.error('[WordSeek DB] Failed to record Word Seek win:', innerErr.message);
+    }
   }
 }
 
 /**
- * Fetch top Word Seek leaderboard (Group or World).
+ * Fetch top Word Seek leaderboard with mode & scope filtering.
+ * mode: 'all' | 4 | 5 | 6
+ * chatId: string | null (null for global)
  */
-export async function getWordSeekLeaderboard(chatId, type = 'group') {
+export async function getWordSeekLeaderboard({ mode = 'all', chatId = null, limit = 10 } = {}) {
   try {
-    if (type === 'group' && chatId && chatId !== 'global') {
-      const res = await db.execute({
-        sql: `
+    const isModeFiltered = mode !== 'all' && ['4', '5', '6', 4, 5, 6].includes(mode);
+    const numericMode = isModeFiltered ? parseInt(mode, 10) : null;
+    const isChatScope = Boolean(chatId && chatId !== 'global');
+
+    let sql = '';
+    const args = [];
+
+    if (isChatScope) {
+      if (isModeFiltered) {
+        sql = `
           SELECT user_id, username, full_name, points, wins
           FROM word_seek_stats
-          WHERE chat_id = ?
+          WHERE chat_id = ? AND mode = ?
           ORDER BY points DESC, wins DESC
-          LIMIT 10
-        `,
-        args: [String(chatId)],
-      });
-      return res.rows;
+          LIMIT ?
+        `;
+        args.push(String(chatId), numericMode, limit);
+      } else {
+        sql = `
+          SELECT user_id,
+                 MAX(username) as username,
+                 MAX(full_name) as full_name,
+                 SUM(points) as points,
+                 SUM(wins) as wins
+          FROM word_seek_stats
+          WHERE chat_id = ?
+          GROUP BY user_id
+          ORDER BY points DESC, wins DESC
+          LIMIT ?
+        `;
+        args.push(String(chatId), limit);
+      }
+    } else {
+      // Global scope
+      if (isModeFiltered) {
+        sql = `
+          SELECT user_id,
+                 MAX(username) as username,
+                 MAX(full_name) as full_name,
+                 SUM(points) as points,
+                 SUM(wins) as wins
+          FROM word_seek_stats
+          WHERE mode = ?
+          GROUP BY user_id
+          ORDER BY points DESC, wins DESC
+          LIMIT ?
+        `;
+        args.push(numericMode, limit);
+      } else {
+        sql = `
+          SELECT user_id,
+                 MAX(username) as username,
+                 MAX(full_name) as full_name,
+                 SUM(points) as points,
+                 SUM(wins) as wins
+          FROM word_seek_stats
+          GROUP BY user_id
+          ORDER BY points DESC, wins DESC
+          LIMIT ?
+        `;
+        args.push(limit);
+      }
     }
 
-    // World / Global leaderboard
-    const res = await db.execute(`
-      SELECT user_id,
-             MAX(username) as username,
-             MAX(full_name) as full_name,
-             SUM(points) as points,
-             SUM(wins) as wins
-      FROM word_seek_stats
-      GROUP BY user_id
-      ORDER BY points DESC, wins DESC
-      LIMIT 10
-    `);
-    return res.rows;
+    const res = await db.execute({ sql, args });
+    return res.rows || [];
   } catch (err) {
     console.error('[WordSeek DB] Failed to fetch Word Seek leaderboard:', err.message);
     return [];

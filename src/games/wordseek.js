@@ -3,6 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { Composer, InlineKeyboard } from 'grammy';
 import { recordWordSeekWin, getWordSeekLeaderboard, addBits } from '../db.js';
+import { config } from '../config.js';
 
 export const wordSeekComposer = new Composer();
 
@@ -225,25 +226,45 @@ function userLink(userId, name) {
   return `<a href="tg://user?id=${userId}">${safeName}</a>`;
 }
 
+// Letter Feedback Scheme:
+// 🟩 Correct letter & spot (Green Square)
+// 🟨 Correct letter, wrong spot (Yellow Square)
+// 🟥 Not in word (Red Square)
+export const LETTER_COLORS = {
+  EXACT: '🟩',
+  WRONG_POS: '🟨',
+  ABSENT: '🟥',
+};
+
+// Regional indicator symbol conversion: 'A' -> 🇦
+export function letterToTile(letter, status = 'ABSENT') {
+  const upper = String(letter || '').toUpperCase().trim();
+  const codePoint = upper.charCodeAt(0);
+  if (codePoint >= 65 && codePoint <= 90) {
+    return String.fromCodePoint(0x1F1E6 + (codePoint - 65));
+  }
+  return upper;
+}
+
 /**
  * Standard Wordle Letter Feedback Evaluation.
- * Uniform Square Feedback Scheme:
- * 🟩 Correct letter & spot (Green Square)
- * 🟦 Correct letter, wrong spot (Blue Square)
- * ⬛ Not in word (Black Large Square)
+ * Scheme:
+ * 🟩 Exact Match (Correct letter & spot)
+ * 🟨 Wrong Position (Letter in word, wrong spot)
+ * 🟥 Absent (Letter not in word)
  */
 export function evaluateWordleGuess(guessWord, targetWord) {
   const guess = guessWord.toUpperCase();
   const target = targetWord.toUpperCase();
   const len = target.length;
 
-  const result = new Array(len).fill('⬛');
+  const status = new Array(len).fill('ABSENT');
   const targetLetterCounts = {};
 
   // 1. First pass: count frequencies of non-exact matches in target
   for (let i = 0; i < len; i++) {
     if (guess[i] === target[i]) {
-      result[i] = '🟩';
+      status[i] = 'EXACT';
     } else {
       const char = target[i];
       targetLetterCounts[char] = (targetLetterCounts[char] || 0) + 1;
@@ -252,80 +273,109 @@ export function evaluateWordleGuess(guessWord, targetWord) {
 
   // 2. Second pass: mark misplaced letters without exceeding target count
   for (let i = 0; i < len; i++) {
-    if (result[i] !== '🟩') {
+    if (status[i] !== 'EXACT') {
       const char = guess[i];
       if (targetLetterCounts[char] && targetLetterCounts[char] > 0) {
-        result[i] = '🟦';
+        status[i] = 'WRONG_POS';
         targetLetterCounts[char]--;
       }
     }
   }
 
-  return result.join(' ');
+  // Row of letter tiles (e.g. 🇰 🇪 🇪 🇵)
+  const tilesRow = guess.split('').map((ch, i) => letterToTile(ch, status[i])).join(' ');
+  // Color squares row (🟩 🟨 🟥)
+  const colorsRow = status.map((st) => LETTER_COLORS[st]).join(' ');
+
+  return {
+    status,
+    tilesRow,
+    colorsRow,
+  };
 }
 
 /**
- * Format active game card with guess history.
+ * Format active game board matching reference layout:
+ *
+ * {N}-letter mode
+ * {guessCount}/30 guesses
+ * [Rendered letter tiles]
  */
-function renderWordSeekCard(session) {
-  const recentGuesses = session.history.slice(-6);
-  const historyLines = recentGuesses.length > 0
-    ? recentGuesses.map((h) => `<code>${h.guess}</code>  ${h.feedback}  <i>(${escapeHtml(h.playerName)})</i>`).join('\n')
-    : 'No guesses yet. Send a ' + session.length + '-letter word to guess.';
-
-  return [
-    `<b>Word Seek</b> (${session.length} Letters)`,
-    '━━━━━━━━━━━━━━━━━━━━',
-    `Status: Active (${session.guessCount}/30 guesses)`,
-    `Word Length: ${session.length} letters`,
-    '',
-    'Recent Guesses:',
-    historyLines,
-    '━━━━━━━━━━━━━━━━━━━━',
-    '🟩 Correct spot  🟦 Wrong spot  ⬛ Not in word',
-    '',
-    DEV_FOOTER,
-  ].join('\n');
-}
-
-/**
- * Build Word Seek Leaderboard Card with Minimal Toggle Keyboard.
- */
-async function renderWordSeekLeaderboard(chatId, type = 'group') {
-  const isGroup = type === 'group' && chatId && chatId !== 'global';
-  const scopeLabel = isGroup ? 'GROUP' : 'WORLD';
-  const rows = await getWordSeekLeaderboard(chatId, type);
-
-  const keyboard = new InlineKeyboard()
-    .text(isGroup ? '• Group •' : 'Group', `wslb:group:${chatId || 'global'}`)
-    .text(!isGroup ? '• World •' : 'World', `wslb:world:${chatId || 'global'}`);
-
-  if (!rows || rows.length === 0) {
-    const emptyText = [
-      `<b>Word Seek Leaderboard — ${scopeLabel}</b>`,
-      '━━━━━━━━━━━━━━━━━━━━',
-      `No games recorded in this ${isGroup ? 'group' : 'board'} yet.`,
-      'Start one with /new4, /new5, or /new6.',
-      '━━━━━━━━━━━━━━━━━━━━',
-      DEV_FOOTER,
-    ].join('\n');
-    return { text: emptyText, keyboard };
+function renderWordSeekBoard(session) {
+  const header = `${session.length}-letter mode\n${session.guessCount}/30 guesses`;
+  if (!session.history || session.history.length === 0) {
+    return header;
   }
 
-  const lines = rows.map((r, i) => {
-    const name = r.full_name || (r.username ? `@${r.username}` : 'Player');
-    const uLink = userLink(r.user_id, name);
-    const pts = Number(r.points || 0).toLocaleString();
-    const wins = Number(r.wins || 0);
-    const winWord = wins === 1 ? 'win' : 'wins';
-    return `${i + 1}. <b>${uLink}</b> — ${pts} pts (${wins} ${winWord})`;
+  const rows = session.history.map((h) => h.tilesRow).join('\n');
+  return `${header}\n${rows}`;
+}
+
+/**
+ * Build Word Seek Leaderboard Card with Mode & Scope Filters.
+ * Layout:
+ * Format: wslb:<scope>:<mode>
+ * <scope>: 'chat' | 'global'
+ * <mode>: 'all' | '4' | '5' | '6'
+ */
+export async function renderWordSeekLeaderboard({ chatId = null, scope = 'chat', mode = 'all' } = {}) {
+  const isChatScope = scope === 'chat' && chatId && chatId !== 'global';
+  const effectiveChatId = isChatScope ? chatId : null;
+
+  const rows = await getWordSeekLeaderboard({
+    mode,
+    chatId: effectiveChatId,
+    limit: 10,
   });
 
+  const scopeLabel = isChatScope ? 'This Chat' : 'Global';
+  const modeLabel = mode === 'all' ? 'Overall' : `${mode} Letters`;
+
+  // Row 1: Scope & Refresh
+  const isThisChatActive = scope === 'chat';
+  const isGlobalActive = scope === 'global';
+
+  const keyboard = new InlineKeyboard()
+    .text(isThisChatActive ? '• This Chat •' : 'This Chat', `wslb:chat:${mode}`)
+    .text(isGlobalActive ? '• Global •' : 'Global', `wslb:global:${mode}`)
+    .text('🔄 Refresh', `wslb:${scope}:${mode}`)
+    .row();
+
+  // Row 2: Modes (All, 4 Letters, 5 Letters, 6 Letters)
+  const isAll = mode === 'all';
+  const is4 = mode === '4';
+  const is5 = mode === '5';
+  const is6 = mode === '6';
+
+  keyboard
+    .text(isAll ? '• All •' : 'All', `wslb:${scope}:all`)
+    .text(is4 ? '• 4 Letters •' : '4 Letters', `wslb:${scope}:4`)
+    .text(is5 ? '• 5 Letters •' : '5 Letters', `wslb:${scope}:5`)
+    .text(is6 ? '• 6 Letters •' : '6 Letters', `wslb:${scope}:6`);
+
+  let contentBody = '';
+  if (!rows || rows.length === 0) {
+    contentBody = '<i>No scores recorded yet for this filter.</i>';
+  } else {
+    contentBody = rows
+      .map((r, i) => {
+        const name = r.full_name || (r.username ? `@${r.username}` : 'Player');
+        const uLink = userLink(r.user_id, name);
+        const pts = Number(r.points || 0).toLocaleString();
+        const wins = Number(r.wins || 0);
+        const winWord = wins === 1 ? 'win' : 'wins';
+        return `${i + 1}. ${uLink} — ${pts} pts (${wins} ${winWord})`;
+      })
+      .join('\n');
+  }
+
   const cardText = [
-    `<b>Word Seek Leaderboard — ${scopeLabel}</b>`,
-    '━━━━━━━━━━━━━━━━━━━━',
-    lines.join('\n'),
-    '━━━━━━━━━━━━━━━━━━━━',
+    '<b>WORD SEEK LEADERBOARD</b>',
+    '─────────────────────────────',
+    `<b>Filter:</b> ${scopeLabel} · ${modeLabel}`,
+    '',
+    contentBody,
+    '',
     DEV_FOOTER,
   ].join('\n');
 
@@ -350,28 +400,25 @@ export async function startWordSeekGame(ctx, length = 5) {
   if (length === 6) pool = WORDS_6;
 
   const targetWord = pool[Math.floor(Math.random() * pool.length)];
+  const starterId = ctx.from?.id || null;
 
   const session = {
     chatId,
     length,
     targetWord,
+    starterId,
     guessCount: 0,
-    history: [], // { guess, feedback, userId, playerName }
+    history: [], // { guess, tilesRow, colorsRow, userId, playerName }
     guessedWords: new Set(),
-    messageId: null,
     createdAt: Date.now(),
   };
 
   activeWordGames.set(chatId, session);
 
-  const card = renderWordSeekCard(session);
-  const sent = await ctx.reply(card, {
-    parse_mode: 'HTML',
-    link_preview_options: { is_disabled: true },
-    disable_web_page_preview: true,
+  // Exact Start Message format: Game started! Guess the {N}-letter word!
+  await ctx.reply(`Game started! Guess the ${length}-letter word!`, {
+    reply_parameters: { message_id: ctx.message?.message_id },
   });
-
-  session.messageId = sent.message_id;
 }
 
 /**
@@ -388,11 +435,20 @@ export async function handleWordSeekGuess(ctx) {
 
   const rawText = message.text.trim();
 
-  // Must be a single alphabetical word matching target length (ignore commands, spaces, punctuation, or numbers)
+  // Must not be a command or contain spaces
   if (rawText.startsWith('/') || /\s/.test(rawText)) return false;
 
-  const regex = new RegExp(`^[a-zA-Z]{${session.length}}$`);
-  if (!regex.test(rawText)) return false;
+  // If wrong letter length: "{guess} is not a valid {N}-letter word."
+  if (rawText.length !== session.length || !/^[a-zA-Z]+$/.test(rawText)) {
+    // Only alert if it's purely alphabetical word attempted as a guess
+    if (/^[a-zA-Z]+$/.test(rawText)) {
+      await ctx.reply(`${rawText} is not a valid ${session.length}-letter word.`, {
+        reply_parameters: { message_id: message.message_id },
+      });
+      return true;
+    }
+    return false;
+  }
 
   const guess = rawText.toUpperCase();
 
@@ -402,8 +458,7 @@ export async function handleWordSeekGuess(ctx) {
 
   // 1. Duplicate Guess Check
   if (session.guessedWords.has(guess)) {
-    await ctx.reply(`<b>${escapeHtml(guess)}</b> has already been guessed in this round.`, {
-      parse_mode: 'HTML',
+    await ctx.reply(`${rawText} has already been guessed in this round.`, {
       reply_parameters: { message_id: message.message_id },
     });
     return true;
@@ -411,8 +466,7 @@ export async function handleWordSeekGuess(ctx) {
 
   // 2. Recognized English Dictionary Validation
   if (!isValidEnglishWord(guess, session.length)) {
-    await ctx.reply(`<b>${escapeHtml(guess)}</b> is not a recognized English word.`, {
-      parse_mode: 'HTML',
+    await ctx.reply(`${rawText} is not a valid ${session.length}-letter word.`, {
       reply_parameters: { message_id: message.message_id },
     });
     return true;
@@ -422,7 +476,7 @@ export async function handleWordSeekGuess(ctx) {
   session.guessedWords.add(guess);
   session.guessCount++;
 
-  const feedback = evaluateWordleGuess(guess, session.targetWord);
+  const evalResult = evaluateWordleGuess(guess, session.targetWord);
   const playerName = message.from?.first_name || message.from?.username || 'Player';
   const fullName = [message.from?.first_name, message.from?.last_name].filter(Boolean).join(' ') || playerName;
   const username = message.from?.username || '';
@@ -430,7 +484,9 @@ export async function handleWordSeekGuess(ctx) {
 
   session.history.push({
     guess,
-    feedback,
+    status: evalResult.status,
+    tilesRow: evalResult.tilesRow,
+    colorsRow: evalResult.colorsRow,
     userId,
     playerName,
   });
@@ -439,22 +495,24 @@ export async function handleWordSeekGuess(ctx) {
   if (guess === session.targetWord) {
     activeWordGames.delete(chatId);
 
-    // Points: 30 - guesses + 1 (e.g. 1st guess = 30 pts, 5th guess = 26 pts)
-    const points = Math.max(1, 30 - session.guessCount + 1);
-    const bitsAwarded = points * 2;
+    // Bot Telegram Reaction on the winning message
+    try {
+      await ctx.react('🎉').catch(() => {});
+    } catch {}
 
-    // Persist stats and reward bits
-    await recordWordSeekWin(userId, chatId, username, fullName, points);
+    // Points: 25 points added to leaderboard (per reference UI)
+    const points = 25;
+    const bitsAwarded = 50;
+
+    // Persist stats and reward bits (passing session.length as mode)
+    await recordWordSeekWin(userId, chatId, username, fullName, points, session.length);
     await addBits(userId, username, fullName, bitsAwarded);
 
     const winCard = [
-      `<b>Correct word:</b> ${session.targetWord}`,
-      `Guesses: ${session.guessCount}/30`,
-      `Score: +${points} pts | Reward: +${bitsAwarded} ⌬ Bits`,
-      '',
-      'Next round: /new4, /new5, or /new6',
-      '',
-      DEV_FOOTER,
+      'Congrats! You guessed it correctly.',
+      `Correct Word: ${session.targetWord.toLowerCase()}`,
+      'Added 25 to the leaderboard.',
+      `Start with /new${session.length}`,
     ].join('\n');
 
     await ctx.reply(winCard, {
@@ -471,13 +529,9 @@ export async function handleWordSeekGuess(ctx) {
     activeWordGames.delete(chatId);
 
     const lossCard = [
-      '<b>Game Over</b>',
-      `Correct word was: ${session.targetWord}`,
-      '30/30 guesses used.',
-      '',
-      'Next round: /new4, /new5, or /new6',
-      '',
-      DEV_FOOTER,
+      'Game over! 30/30 guesses reached.',
+      `Correct Word: ${session.targetWord.toLowerCase()}`,
+      `Start with /new${session.length}`,
     ].join('\n');
 
     await ctx.reply(lossCard, {
@@ -489,21 +543,87 @@ export async function handleWordSeekGuess(ctx) {
     return true;
   }
 
-  // 3. In-Progress Guess: Reply with feedback line and latest count
-  const guessFeedbackReply = [
-    `<code>${guess}</code>  ${feedback}`,
-    `${session.guessCount}/30 guesses used.`,
-  ].join('\n');
+  // 3. In-Progress Guess: Send Live Board with Letter Tiles
+  const boardText = renderWordSeekBoard(session);
 
-  await ctx.reply(guessFeedbackReply, {
-    parse_mode: 'HTML',
+  await ctx.reply(boardText, {
     reply_parameters: { message_id: message.message_id },
   });
 
   return true;
 }
 
+/**
+ * Check whether a user is authorized to end a Word Seek game:
+ * 1. Group administrator / creator
+ * 2. Game session starter (host)
+ * 3. Bot owner (ashenliving / OWNER_ID)
+ */
+async function canEndWordSeek(ctx, session) {
+  const userId = ctx.from?.id;
+  const username = (ctx.from?.username || '').toLowerCase();
+  const ownerId = Number(process.env.OWNER_ID) || null;
+
+  // 1. Bot owner
+  if (username === 'ashenliving' || (ownerId && userId === ownerId)) {
+    return true;
+  }
+
+  // 2. Game starter / host
+  if (session.starterId && userId === session.starterId) {
+    return true;
+  }
+
+  // 3. In private chats, the player can end their own game
+  if (ctx.chat?.type === 'private') {
+    return true;
+  }
+
+  // 4. Group administrator / creator check
+  try {
+    const member = await ctx.getChatMember(userId);
+    return member.status === 'creator' || member.status === 'administrator';
+  } catch (err) {
+    return false;
+  }
+}
+
+/**
+ * End an ongoing Word Seek game.
+ */
+export async function endWordSeekGame(ctx) {
+  const chatId = String(ctx.chat.id);
+  const session = activeWordGames.get(chatId);
+
+  if (!session) {
+    await ctx.reply('No active Word Seek game in this chat.', {
+      reply_parameters: { message_id: ctx.message?.message_id },
+    });
+    return;
+  }
+
+  const allowed = await canEndWordSeek(ctx, session);
+  if (!allowed) {
+    await ctx.reply('Only admins or the game host can end the match.', {
+      reply_parameters: { message_id: ctx.message?.message_id },
+    });
+    return;
+  }
+
+  const correctWord = session.targetWord;
+  activeWordGames.delete(chatId);
+
+  await ctx.reply(`Game ended. The correct word was: <b>${escapeHtml(correctWord)}</b>.`, {
+    parse_mode: 'HTML',
+    reply_parameters: { message_id: ctx.message?.message_id },
+  });
+}
+
 // ----------------- Command & Callback Handlers -----------------
+
+wordSeekComposer.command(['endwordseek', 'endws', 'stopws'], async (ctx) => {
+  await endWordSeekGame(ctx);
+});
 
 wordSeekComposer.command('new4', async (ctx) => {
   await startWordSeekGame(ctx, 4);
@@ -520,9 +640,13 @@ wordSeekComposer.command('new6', async (ctx) => {
 wordSeekComposer.command(['seeklb', 'wsboard'], async (ctx) => {
   const chatId = ctx.chat?.id ? String(ctx.chat.id) : null;
   const isPrivate = ctx.chat?.type === 'private';
-  const defaultView = isPrivate ? 'world' : 'group';
+  const defaultScope = isPrivate ? 'global' : 'chat';
 
-  const { text, keyboard } = await renderWordSeekLeaderboard(chatId, defaultView);
+  const { text, keyboard } = await renderWordSeekLeaderboard({
+    chatId,
+    scope: defaultScope,
+    mode: 'all',
+  });
 
   await ctx.reply(text, {
     reply_markup: keyboard,
@@ -532,14 +656,19 @@ wordSeekComposer.command(['seeklb', 'wsboard'], async (ctx) => {
   });
 });
 
-// Interactive Leaderboard View Toggle
-wordSeekComposer.callbackQuery(/^wslb:(group|world):(.+)$/, async (ctx) => {
-  const viewMode = ctx.match[1];
-  const targetChatId = ctx.match[2];
+// Interactive Leaderboard Mode & Scope Filter Toggle (wslb:<scope>:<mode>)
+wordSeekComposer.callbackQuery(/^wslb:(chat|global):(all|4|5|6)$/, async (ctx) => {
+  const scope = ctx.match[1];
+  const mode = ctx.match[2];
+  const chatId = ctx.chat?.id ? String(ctx.chat.id) : null;
 
-  await ctx.answerCallbackQuery();
+  await ctx.answerCallbackQuery().catch(() => {});
 
-  const { text, keyboard } = await renderWordSeekLeaderboard(targetChatId, viewMode);
+  const { text, keyboard } = await renderWordSeekLeaderboard({
+    chatId,
+    scope,
+    mode,
+  });
 
   try {
     await ctx.editMessageText(text, {
