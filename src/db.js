@@ -170,7 +170,7 @@ async function seedImposterWords() {
         INSERT OR IGNORE INTO imposter_words (category, word)
         SELECT category, word FROM undercover_words
       `);
-    } catch {}
+    } catch { }
 
     const countRes = await db.execute('SELECT COUNT(*) as cnt FROM imposter_words');
     const cnt = Number(countRes.rows?.[0]?.cnt || 0);
