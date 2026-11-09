@@ -11,6 +11,20 @@ export const shippingComposer = new Composer();
 
 const COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
+function escapeHtml(text) {
+  if (!text) return '';
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function userMentionLink(userId, name) {
+  const safeName = escapeHtml(name || 'Member');
+  if (!userId) return safeName;
+  return `<a href="tg://user?id=${userId}">${safeName}</a>`;
+}
+
 function formatRemainingTime(ms) {
   const totalSeconds = Math.max(0, Math.floor(ms / 1000));
   const hours = Math.floor(totalSeconds / 3600);
@@ -55,14 +69,21 @@ shippingComposer.command('shipping', async (ctx) => {
       const remainingMs = COOLDOWN_MS - elapsed;
       const timeLeftStr = formatRemainingTime(remainingMs);
 
+      const u1Display = userMentionLink(latestShip.user1Id, latestShip.user1Name);
+      const u2Display = userMentionLink(latestShip.user2Id, latestShip.user2Name);
+
       const response = [
         'Couple of the day:',
-        `${latestShip.user1Name} + ${latestShip.user2Name} - ❤️`,
+        `${u1Display} + ${u2Display} - ❤️`,
         '',
         `New couple of the day may be chosen in ${timeLeftStr}`,
       ].join('\n');
 
-      return ctx.reply(response);
+      return ctx.reply(response, {
+        parse_mode: 'HTML',
+        link_preview_options: { is_disabled: true },
+        disable_web_page_preview: true,
+      });
     }
   }
 
@@ -81,14 +102,21 @@ shippingComposer.command('shipping', async (ctx) => {
 
   await recordNewShip(chatId, { userId: c1.userId, name: u1Name }, { userId: c2.userId, name: u2Name });
 
+  const u1Display = userMentionLink(c1.userId, u1Name);
+  const u2Display = userMentionLink(c2.userId, u2Name);
+
   const response = [
     'Couple of the day:',
-    `${u1Name} + ${u2Name} - ❤️`,
+    `${u1Display} + ${u2Display} - ❤️`,
     '',
     'New couple of the day may be chosen in 24 hours 0 minutes',
   ].join('\n');
 
-  await ctx.reply(response);
+  await ctx.reply(response, {
+    parse_mode: 'HTML',
+    link_preview_options: { is_disabled: true },
+    disable_web_page_preview: true,
+  });
 });
 
 /**
@@ -108,7 +136,9 @@ shippingComposer.command('last', async (ctx) => {
 
   const lines = history.map((item, idx) => {
     const dateStr = formatDate(item.shippedAt);
-    return `${idx + 1}. ${item.user1Name} + ${item.user2Name} (${dateStr})`;
+    const u1Link = userMentionLink(item.user1Id, item.user1Name);
+    const u2Link = userMentionLink(item.user2Id, item.user2Name);
+    return `${idx + 1}. ${u1Link} + ${u2Link} (${dateStr})`;
   });
 
   const response = [
@@ -117,7 +147,11 @@ shippingComposer.command('last', async (ctx) => {
     ...lines,
   ].join('\n');
 
-  await ctx.reply(response);
+  await ctx.reply(response, {
+    parse_mode: 'HTML',
+    link_preview_options: { is_disabled: true },
+    disable_web_page_preview: true,
+  });
 });
 
 /**
