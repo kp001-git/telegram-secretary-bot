@@ -226,80 +226,58 @@ function userLink(userId, name) {
   return `<a href="tg://user?id=${userId}">${safeName}</a>`;
 }
 
-// Letter Feedback Scheme:
-// 🟩 Correct letter & spot (Green Square)
-// 🟨 Correct letter, wrong spot (Yellow Square)
-// 🟥 Not in word (Red Square)
-export const LETTER_COLORS = {
-  EXACT: '🟩',
-  WRONG_POS: '🟨',
-  ABSENT: '🟥',
-};
-
-// Regional indicator symbol conversion: 'A' -> 🇦
-export function letterToTile(letter, status = 'ABSENT') {
-  const upper = String(letter || '').toUpperCase().trim();
-  const codePoint = upper.charCodeAt(0);
-  if (codePoint >= 65 && codePoint <= 90) {
-    return String.fromCodePoint(0x1F1E6 + (codePoint - 65));
-  }
-  return upper;
-}
-
 /**
- * Standard Wordle Letter Feedback Evaluation.
- * Scheme:
+ * Standard Wordle Two-Pass Letter Feedback Evaluation.
  * 🟩 Exact Match (Correct letter & spot)
  * 🟨 Wrong Position (Letter in word, wrong spot)
  * 🟥 Absent (Letter not in word)
  */
 export function evaluateWordleGuess(guessWord, targetWord) {
-  const guess = guessWord.toUpperCase();
-  const target = targetWord.toUpperCase();
-  const len = target.length;
+  const g = guessWord.toUpperCase().split('');
+  const t = targetWord.toUpperCase().split('');
+  const len = t.length;
 
-  const status = new Array(len).fill('ABSENT');
-  const targetLetterCounts = {};
+  const result = new Array(len).fill('🟥'); // default Absent (Red)
+  const targetUsed = new Array(len).fill(false);
 
-  // 1. First pass: count frequencies of non-exact matches in target
+  // Pass 1: Exact matches (Green)
   for (let i = 0; i < len; i++) {
-    if (guess[i] === target[i]) {
-      status[i] = 'EXACT';
-    } else {
-      const char = target[i];
-      targetLetterCounts[char] = (targetLetterCounts[char] || 0) + 1;
+    if (g[i] === t[i]) {
+      result[i] = '🟩';
+      targetUsed[i] = true;
     }
   }
 
-  // 2. Second pass: mark misplaced letters without exceeding target count
+  // Pass 2: Present in wrong position (Yellow)
   for (let i = 0; i < len; i++) {
-    if (status[i] !== 'EXACT') {
-      const char = guess[i];
-      if (targetLetterCounts[char] && targetLetterCounts[char] > 0) {
-        status[i] = 'WRONG_POS';
-        targetLetterCounts[char]--;
+    if (result[i] === '🟩') continue;
+    for (let j = 0; j < len; j++) {
+      if (!targetUsed[j] && g[i] === t[j]) {
+        result[i] = '🟨';
+        targetUsed[j] = true;
+        break;
       }
     }
   }
 
-  // Row of letter tiles (e.g. 🇰 🇪 🇪 🇵)
-  const tilesRow = guess.split('').map((ch, i) => letterToTile(ch, status[i])).join(' ');
-  // Color squares row (🟩 🟨 🟥)
-  const colorsRow = status.map((st) => LETTER_COLORS[st]).join(' ');
+  const tiles = result.join(' ');
+  const formattedWord = g.join(' ');
+  const rowDisplay = `${tiles}  ${formattedWord}`;
 
   return {
-    status,
-    tilesRow,
-    colorsRow,
+    result,
+    tiles,
+    formattedWord,
+    rowDisplay,
   };
 }
 
 /**
- * Format active game board matching reference layout:
+ * Format active game board:
  *
  * {N}-letter mode
  * {guessCount}/30 guesses
- * [Rendered letter tiles]
+ * {rows}
  */
 function renderWordSeekBoard(session) {
   const header = `${session.length}-letter mode\n${session.guessCount}/30 guesses`;
@@ -307,7 +285,7 @@ function renderWordSeekBoard(session) {
     return header;
   }
 
-  const rows = session.history.map((h) => h.tilesRow).join('\n');
+  const rows = session.history.map((h) => h.rowDisplay).join('\n');
   return `${header}\n${rows}`;
 }
 
@@ -484,9 +462,9 @@ export async function handleWordSeekGuess(ctx) {
 
   session.history.push({
     guess,
-    status: evalResult.status,
-    tilesRow: evalResult.tilesRow,
-    colorsRow: evalResult.colorsRow,
+    result: evalResult.result,
+    tiles: evalResult.tiles,
+    rowDisplay: evalResult.rowDisplay,
     userId,
     playerName,
   });
