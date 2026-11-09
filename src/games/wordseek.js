@@ -428,20 +428,14 @@ export async function handleWordSeekGuess(ctx) {
 
   const rawText = message.text.trim();
 
-  // Must not be a command or contain spaces
+  // 1. Must not be a command or contain spaces
   if (rawText.startsWith('/') || /\s/.test(rawText)) return false;
 
-  // If wrong letter length: "{guess} is not a valid {N}-letter word."
-  if (rawText.length !== session.length || !/^[a-zA-Z]+$/.test(rawText)) {
-    // Only alert if it's purely alphabetical word attempted as a guess
-    if (/^[a-zA-Z]+$/.test(rawText)) {
-      await ctx.reply(`${rawText} is not a valid ${session.length}-letter word.`, {
-        reply_parameters: { message_id: message.message_id },
-      });
-      return true;
-    }
-    return false;
-  }
+  // 2. Only consider clean single alphabetical words
+  if (!/^[a-zA-Z]+$/.test(rawText)) return false;
+
+  // 3. Strict Length Rule: If length !== session.length, silently ignore (do not spam)
+  if (rawText.length !== session.length) return false;
 
   const guess = rawText.toUpperCase();
 
@@ -449,7 +443,7 @@ export async function handleWordSeekGuess(ctx) {
     session.guessedWords = new Set();
   }
 
-  // 1. Duplicate Guess Check
+  // 4. Duplicate Guess Check
   if (session.guessedWords.has(guess)) {
     await ctx.reply(`${rawText} has already been guessed in this round.`, {
       reply_parameters: { message_id: message.message_id },
@@ -457,7 +451,7 @@ export async function handleWordSeekGuess(ctx) {
     return true;
   }
 
-  // 2. Recognized English Dictionary Validation
+  // 5. Recognized English Dictionary Validation (matches length N, but not in dictionary)
   if (!isValidEnglishWord(guess, session.length)) {
     await ctx.reply(`${rawText} is not a valid ${session.length}-letter word.`, {
       reply_parameters: { message_id: message.message_id },

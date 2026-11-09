@@ -301,6 +301,8 @@ async function executeHelp(ctx) {
     '<b>GAMES</b>',
     '• /imposter ── Social deduction lobby (3+ players)',
     '• /new4 · /new5 · /new6 ── Word Seek arenas',
+    '• /endwordseek ── End current Word Seek game (Admin/Host)',
+    '• /seeklb ── Word Seek leaderboard',
     '• /johnmay ── Keynesian average arena',
     '• /quiz ── Multi-round trivia arena',
     '',
@@ -942,8 +944,8 @@ bot.callbackQuery(['check_sub', 'check_force_join'], async (ctx) => {
   if (isMember) {
     await ctx.answerCallbackQuery({ text: 'Access granted.' });
     try {
-      await ctx.deleteMessage().catch(() => {});
-    } catch {}
+      await ctx.deleteMessage().catch(() => { });
+    } catch { }
     await executeStart(ctx);
   } else {
     await ctx.answerCallbackQuery({
@@ -1268,6 +1270,7 @@ async function registerCommandsWithRetry(retries = 3) {
         { command: 'new4', description: '4-letter Word Seek match' },
         { command: 'new5', description: '5-letter Word Seek match' },
         { command: 'new6', description: '6-letter Word Seek match' },
+        { command: 'endwordseek', description: 'End current Word Seek game (Admin/Host)' },
         { command: 'seeklb', description: 'Word Seek leaderboard' },
         { command: 'johnmay', description: 'Start Keynesian average contest' },
         { command: 'quiz', description: 'Start trivia contest arena' },
