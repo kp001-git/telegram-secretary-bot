@@ -2,13 +2,26 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { Composer, InlineKeyboard } from 'grammy';
-import { recordWordSeekWin, getWordSeekLeaderboard, addBits } from '../db.js';
+import { recordWordSeekWinAtomic, recordWordSeekWin, getWordSeekLeaderboard, addBits } from '../db.js';
 import { config } from '../config.js';
 
 export const wordSeekComposer = new Composer();
 
 // In-memory active game storage: chatId -> session
 export const activeWordGames = new Map();
+
+// 15-minute idle safeguard: cleanup abandoned matches
+const IDLE_TIMEOUT_MS = 15 * 60 * 1000;
+
+function resetWordSeekIdleTimer(session) {
+  if (!session) return;
+  if (session.idleTimer) {
+    clearTimeout(session.idleTimer);
+  }
+  session.idleTimer = setTimeout(() => {
+    activeWordGames.delete(session.chatId);
+  }, IDLE_TIMEOUT_MS);
+}
 
 const DEV_FOOTER = 'dev: <a href="https://t.me/souldumpp">Soul</a>';
 
@@ -389,8 +402,10 @@ export async function startWordSeekGame(ctx, length = 5) {
     history: [], // { guess, tilesRow, colorsRow, userId, playerName }
     guessedWords: new Set(),
     createdAt: Date.now(),
+    idleTimer: null,
   };
 
+  resetWordSeekIdleTimer(session);
   activeWordGames.set(chatId, session);
 
   // Exact Start Message format: Game started! Guess the {N}-letter word!
@@ -450,7 +465,8 @@ export async function handleWordSeekGuess(ctx) {
     return true;
   }
 
-  // Record valid new guess
+  // Record valid new guess & refresh idle timer
+  resetWordSeekIdleTimer(session);
   session.guessedWords.add(guess);
   session.guessCount++;
 
@@ -471,6 +487,7 @@ export async function handleWordSeekGuess(ctx) {
 
   // 1. Win Condition
   if (guess === session.targetWord) {
+    if (session.idleTimer) clearTimeout(session.idleTimer);
     activeWordGames.delete(chatId);
 
     // Bot Telegram Reaction on the winning message
@@ -482,9 +499,16 @@ export async function handleWordSeekGuess(ctx) {
     const pointsWon = Math.max(1, 30 - session.history.length + 1);
     const bitsReward = pointsWon * 2;
 
-    // Persist stats and reward bits (passing session.length as mode)
-    await recordWordSeekWin(userId, chatId, username, fullName, pointsWon, session.length);
-    await addBits(userId, username, fullName, bitsReward);
+    // Persist stats and reward bits atomically (passing session.length as mode)
+    await recordWordSeekWinAtomic({
+      userId,
+      chatId,
+      username,
+      fullName,
+      points: pointsWon,
+      bits: bitsReward,
+      mode: session.length,
+    });
 
     const winCard = [
       'Congrats! You guessed it correctly.',
@@ -504,6 +528,7 @@ export async function handleWordSeekGuess(ctx) {
 
   // 2. Loss Condition (Reached 30 guesses)
   if (session.guessCount >= 30) {
+    if (session.idleTimer) clearTimeout(session.idleTimer);
     activeWordGames.delete(chatId);
 
     const lossCard = [
@@ -589,6 +614,7 @@ export async function endWordSeekGame(ctx) {
   }
 
   const correctWord = session.targetWord;
+  if (session.idleTimer) clearTimeout(session.idleTimer);
   activeWordGames.delete(chatId);
 
   await ctx.reply(`Game ended. The correct word was: <b>${escapeHtml(correctWord)}</b>.`, {

@@ -140,6 +140,14 @@ try {
   // Column already exists or table freshly created
 }
 
+// Covering indexes for fast Word Seek leaderboard queries
+try {
+  await db.execute('CREATE INDEX IF NOT EXISTS idx_ws_chat_mode_pts ON word_seek_stats(chat_id, mode, points DESC, wins DESC)');
+  await db.execute('CREATE INDEX IF NOT EXISTS idx_ws_mode_pts ON word_seek_stats(mode, points DESC, wins DESC)');
+} catch (e) {
+  // Index creation non-blocking
+}
+
 await db.execute(`
   CREATE TABLE IF NOT EXISTS imposter_words (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1144,6 +1152,70 @@ export async function recordImposterResult({ winners = [], losers = [], imposter
 // Backward compatibility alias
 export const recordUndercoverResult = recordImposterResult;
 
+
+/**
+ * Atomically record points and wins for a user in Word Seek alongside Bits reward in a single atomic transaction.
+ */
+export async function recordWordSeekWinAtomic({ userId, chatId, username, fullName, points, bits, mode }) {
+  const cleanUsername = username ? String(username).trim() : null;
+  const cleanFullName = fullName || 'Player';
+  const earnedPoints = Math.max(0, parseInt(points, 10) || 0);
+  const earnedBits = Math.max(0, parseInt(bits, 10) || 0);
+  const wordMode = parseInt(mode, 10) || 5;
+
+  const statements = [
+    {
+      sql: `
+        INSERT INTO word_seek_stats (user_id, chat_id, username, full_name, points, wins, mode)
+        VALUES (?, ?, ?, ?, ?, 1, ?)
+        ON CONFLICT(user_id, chat_id, mode) DO UPDATE SET
+          username = COALESCE(excluded.username, word_seek_stats.username),
+          full_name = excluded.full_name,
+          points = word_seek_stats.points + excluded.points,
+          wins = word_seek_stats.wins + 1
+      `,
+      args: [Number(userId), String(chatId), cleanUsername, cleanFullName, earnedPoints, wordMode],
+    },
+    {
+      sql: `
+        INSERT INTO user_economy (user_id, username, full_name, bits, total_earned, updated_at)
+        VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(user_id) DO UPDATE SET
+          bits = user_economy.bits + excluded.bits,
+          total_earned = user_economy.total_earned + excluded.bits,
+          username = COALESCE(excluded.username, user_economy.username),
+          full_name = excluded.full_name,
+          updated_at = CURRENT_TIMESTAMP
+      `,
+      args: [Number(userId), cleanUsername, cleanFullName, earnedBits, earnedBits],
+    },
+  ];
+
+  try {
+    await db.batch(statements, 'write');
+  } catch (err) {
+    console.error('[WordSeek DB] Batch transaction failed, attempting resilient fallback:', err.message);
+    // Resilient fallback if table has legacy composite key
+    try {
+      await db.execute({
+        sql: `
+          INSERT INTO word_seek_stats (user_id, chat_id, username, full_name, points, wins, mode)
+          VALUES (?, ?, ?, ?, ?, 1, ?)
+          ON CONFLICT(user_id, chat_id) DO UPDATE SET
+            username = COALESCE(excluded.username, word_seek_stats.username),
+            full_name = excluded.full_name,
+            points = word_seek_stats.points + excluded.points,
+            wins = word_seek_stats.wins + 1,
+            mode = excluded.mode
+        `,
+        args: [Number(userId), String(chatId), cleanUsername, cleanFullName, earnedPoints, wordMode],
+      });
+      await addBits(userId, cleanUsername, cleanFullName, earnedBits);
+    } catch (fallbackErr) {
+      console.error('[WordSeek DB] Failed to record Word Seek win in fallback:', fallbackErr.message);
+    }
+  }
+}
 
 /**
  * Atomically record points and wins for a user in Word Seek (with mode: 4, 5, 6).
