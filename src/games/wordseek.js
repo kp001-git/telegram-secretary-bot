@@ -478,18 +478,18 @@ export async function handleWordSeekGuess(ctx) {
       await ctx.react('🎉').catch(() => {});
     } catch {}
 
-    // Points: 25 points added to leaderboard (per reference UI)
-    const points = 25;
-    const bitsAwarded = 50;
+    // Dynamic scoring: 30 - session.history.length + 1 (e.g. 1st guess = 30 pts, 5th guess = 26 pts)
+    const pointsWon = Math.max(1, 30 - session.history.length + 1);
+    const bitsReward = pointsWon * 2;
 
     // Persist stats and reward bits (passing session.length as mode)
-    await recordWordSeekWin(userId, chatId, username, fullName, points, session.length);
-    await addBits(userId, username, fullName, bitsAwarded);
+    await recordWordSeekWin(userId, chatId, username, fullName, pointsWon, session.length);
+    await addBits(userId, username, fullName, bitsReward);
 
     const winCard = [
       'Congrats! You guessed it correctly.',
       `Correct Word: ${session.targetWord.toLowerCase()}`,
-      'Added 25 to the leaderboard.',
+      `Added ${pointsWon} to the leaderboard (+${bitsReward} ⌬ Bits).`,
       `Start with /new${session.length}`,
     ].join('\n');
 
