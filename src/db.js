@@ -1353,6 +1353,20 @@ await db.execute(`
   );
 `);
 
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS chat_settings (
+    chat_id TEXT PRIMARY KEY,
+    keynes_enabled INTEGER DEFAULT 0,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  );
+`);
+
+try {
+  await db.execute('ALTER TABLE chat_settings ADD COLUMN keynes_enabled INTEGER DEFAULT 0;');
+} catch (e) {
+  // Column already exists or freshly created
+}
+
 /**
  * Set chat mute expiry in database (milliseconds timestamp).
  */
@@ -1389,6 +1403,53 @@ export async function getChatMuteExpiry(chatId) {
   } catch (err) {
     console.error(`[Mute DB] Failed to get mute expiry for ${chatId}:`, err.message);
     return 0;
+  }
+}
+
+/**
+ * Check whether Keynesian hourly drops are enabled for a given chat.
+ * Default is disabled (false) unless explicitly enabled (1).
+ */
+export async function isKeynesEnabled(chatId) {
+  try {
+    const res = await db.execute({
+      sql: 'SELECT keynes_enabled FROM chat_settings WHERE chat_id = ?',
+      args: [String(chatId)],
+    });
+    if (res.rows && res.rows.length > 0) {
+      return Number(res.rows[0].keynes_enabled) === 1;
+    }
+    return false;
+  } catch (err) {
+    console.error(`[Keynes DB] Failed to check isKeynesEnabled for ${chatId}:`, err.message);
+    return false;
+  }
+}
+
+/**
+ * Toggle Keynesian hourly drops for a chat.
+ * Flips 0 -> 1 or 1 -> 0 and returns the new boolean state.
+ */
+export async function toggleKeynesDrop(chatId) {
+  try {
+    const currentlyEnabled = await isKeynesEnabled(chatId);
+    const nextState = currentlyEnabled ? 0 : 1;
+
+    await db.execute({
+      sql: `
+        INSERT INTO chat_settings (chat_id, keynes_enabled, updated_at)
+        VALUES (?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(chat_id) DO UPDATE SET
+          keynes_enabled = excluded.keynes_enabled,
+          updated_at = CURRENT_TIMESTAMP
+      `,
+      args: [String(chatId), nextState],
+    });
+
+    return nextState === 1;
+  } catch (err) {
+    console.error(`[Keynes DB] Failed to toggleKeynesDrop for ${chatId}:`, err.message);
+    throw err;
   }
 }
 

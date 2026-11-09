@@ -15,6 +15,8 @@ import {
   claimDailyReward,
   setChatMuteExpiry,
   getChatMuteExpiry,
+  isKeynesEnabled,
+  toggleKeynesDrop,
 } from './db.js';
 import { generateResponse, botMetrics } from './llm.js';
 import { keynesComposer, dropHourlyGames, restoreActiveGamesOnStartup } from './games/keynes.js';
@@ -310,6 +312,7 @@ async function executeHelp(ctx) {
     '',
     '<b>ADMIN CONTROLS</b>',
     '• /toggle [duration] ── Pause or resume auto-responses',
+    '• /togglekeynes ── Toggle hourly Keynesian drops on/off',
     '• /clear ── Reset conversation context',
     '',
     DEV_FOOTER,
@@ -491,6 +494,48 @@ async function executeClear(ctx) {
   const chatId = String(getChatId(ctx));
   await clearChatHistory(chatId);
   await sendReply(ctx, '🧹 Conversational context cleared for this chat.');
+}
+
+async function executeToggleKeynes(ctx) {
+  // 1. Group Only: Ignore in private chats
+  if (ctx.chat?.type === 'private') {
+    return;
+  }
+
+  // 2. Admin Check: Allowed only for group administrators / creator, or bot owner
+  const senderUsername = (ctx.from?.username || '').toLowerCase();
+  const senderId = ctx.from?.id;
+  const ownerId = Number(process.env.OWNER_ID) || null;
+  const isOwner = senderUsername === 'ashenliving' || (ownerId && senderId === ownerId);
+
+  const authorized = isOwner || (await isAdmin(ctx));
+  if (!authorized) {
+    await sendReply(ctx, 'Only group administrators can configure Keynes drops.');
+    return;
+  }
+
+  const chatId = String(getChatId(ctx));
+  const newState = await toggleKeynesDrop(chatId);
+
+  if (newState === true) {
+    const text = [
+      '<b>Keynesian Drops: Enabled</b>',
+      '─────────────────────────────',
+      'Hourly drops will now trigger automatically in this chat.',
+      '',
+      '<i>Run /togglekeynes again to disable.</i>',
+    ].join('\n');
+    await sendReply(ctx, text, { parse_mode: 'HTML' });
+  } else {
+    const text = [
+      '<b>Keynesian Drops: Disabled</b>',
+      '─────────────────────────────',
+      'Hourly drops have been paused for this chat.',
+      '',
+      '<i>Run /togglekeynes to re-enable.</i>',
+    ].join('\n');
+    await sendReply(ctx, text, { parse_mode: 'HTML' });
+  }
 }
 
 // ----------------- Economy Commands (Bits ⌬) -----------------
@@ -991,6 +1036,7 @@ async function executeDaily(ctx) {
   }
 }
 
+bot.command(['togglekeynes', 'keynesdrop'], executeToggleKeynes);
 bot.command('status', executeStatus);
 bot.command('toggle', executeToggle);
 bot.command('clear', createAdminCommandHandler(executeClear));
@@ -1024,6 +1070,11 @@ async function handleBusinessCommand(ctx, text) {
     }
     case 'toggle': {
       await executeToggle(ctx);
+      break;
+    }
+    case 'togglekeynes':
+    case 'keynesdrop': {
+      await executeToggleKeynes(ctx);
       break;
     }
     case 'clear': {
@@ -1221,6 +1272,7 @@ async function registerCommandsWithRetry(retries = 3) {
         { command: 'johnmay', description: 'Start Keynesian average contest' },
         { command: 'quiz', description: 'Start trivia contest arena' },
         { command: 'toggle', description: 'Toggle quiet mode (e.g. /toggle 15m, /toggle 2h)' },
+        { command: 'togglekeynes', description: 'Toggle hourly Keynesian drops on/off' },
         { command: 'clear', description: 'Wipe chat memory context (Admin)' },
       ];
 

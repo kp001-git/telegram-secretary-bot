@@ -15,6 +15,7 @@ import {
   addBits,
   deductBits,
   getUserEconomy,
+  isKeynesEnabled,
 } from '../db.js';
 import { config } from '../config.js';
 
@@ -825,6 +826,10 @@ export async function dropHourlyGames(api) {
 
     for (const chatId of chatIds) {
       try {
+        // Skip chats where Keynesian hourly drops are not explicitly enabled
+        const enabled = await isKeynesEnabled(chatId);
+        if (!enabled) continue;
+
         // Drop the new hourly game (createGameSession handles pre-drop cleanup of old unplayed drops)
         await createGameSession(api, {
           chatId,
