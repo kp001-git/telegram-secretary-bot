@@ -1549,12 +1549,28 @@ export async function getLatestShipRecord(chatId) {
 
 /**
  * Fetch all eligible candidates for a chat.
+ * Pulls from shipping_candidates first, and automatically backfills from
+ * existing game activity tables (Keynes, Word Seek, Quiz, Imposter) for this chat.
  */
 export async function getShippingCandidates(chatId) {
   try {
     const res = await db.execute({
-      sql: 'SELECT user_id, username, first_name FROM shipping_candidates WHERE chat_id = ?',
-      args: [String(chatId)],
+      sql: `
+        SELECT user_id, username, first_name
+        FROM (
+          SELECT user_id, username, first_name FROM shipping_candidates WHERE chat_id = ?
+          UNION
+          SELECT user_id, username, full_name as first_name FROM keynes_group_stats WHERE chat_id = ?
+          UNION
+          SELECT user_id, username, full_name as first_name FROM word_seek_stats WHERE chat_id = ?
+          UNION
+          SELECT user_id, username, full_name as first_name FROM quiz_group_stats WHERE chat_id = ?
+          UNION
+          SELECT user_id, username, full_name as first_name FROM imposter_stats WHERE CAST(chat_id AS TEXT) = ?
+        )
+        WHERE user_id IS NOT NULL AND user_id > 0
+      `,
+      args: [String(chatId), String(chatId), String(chatId), String(chatId), String(chatId)],
     });
     return (res.rows || []).map((r) => ({
       userId: Number(r.user_id),
