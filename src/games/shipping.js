@@ -5,11 +5,10 @@ import {
   recordNewShip,
   getShippingHistory,
   getUserShippingStats,
+  getTimeUntilMidnight,
 } from '../db.js';
 
 export const shippingComposer = new Composer();
-
-const COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
 function escapeHtml(text) {
   if (!text) return '';
@@ -25,25 +24,31 @@ function userMentionLink(userId, name) {
   return `<a href="tg://user?id=${userId}">${safeName}</a>`;
 }
 
-function formatRemainingTime(ms) {
-  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
+function formatRemainingTime(hours, minutes) {
+  return `${hours} hours ${minutes} minutes`;
+}
 
-  if (hours > 0) {
-    return `${hours} hours ${minutes} minutes`;
+function getIstDateKey(dateVal) {
+  try {
+    const d = new Date(dateVal);
+    if (isNaN(d.getTime())) return String(dateVal).slice(0, 10);
+    // Add IST offset (+5:30)
+    const istTime = new Date(d.getTime() + (5 * 60 + 30) * 60 * 1000);
+    return istTime.toISOString().slice(0, 10);
+  } catch {
+    return String(dateVal).slice(0, 10);
   }
-  return `${minutes} minutes ${seconds} seconds`;
 }
 
 function formatDate(dateVal) {
   try {
     const d = new Date(dateVal);
     if (isNaN(d.getTime())) return String(dateVal);
-    const day = String(d.getDate()).padStart(2, '0');
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const year = d.getFullYear();
+    // Format in IST
+    const ist = new Date(d.getTime() + (5 * 60 + 30) * 60 * 1000);
+    const day = String(ist.getUTCDate()).padStart(2, '0');
+    const month = String(ist.getUTCMonth() + 1).padStart(2, '0');
+    const year = ist.getUTCFullYear();
     return `${day}.${month}.${year}`;
   } catch {
     return String(dateVal);
@@ -60,15 +65,14 @@ shippingComposer.command('shipping', async (ctx) => {
 
   const chatId = String(ctx.chat.id);
   const latestShip = await getLatestShipRecord(chatId);
+  const { hours, minutes, todayKey } = getTimeUntilMidnight();
 
   if (latestShip && latestShip.shippedAt) {
-    const shippedTime = new Date(latestShip.shippedAt).getTime();
-    const elapsed = Date.now() - shippedTime;
+    const shippedDateKey = getIstDateKey(latestShip.shippedAt);
 
-    if (elapsed < COOLDOWN_MS) {
-      const remainingMs = COOLDOWN_MS - elapsed;
-      const timeLeftStr = formatRemainingTime(remainingMs);
-
+    // If couple already chosen on the current calendar day (resets at midnight IST)
+    if (shippedDateKey === todayKey) {
+      const timeLeftStr = formatRemainingTime(hours, minutes);
       const u1Display = userMentionLink(latestShip.user1Id, latestShip.user1Name);
       const u2Display = userMentionLink(latestShip.user2Id, latestShip.user2Name);
 
@@ -104,12 +108,13 @@ shippingComposer.command('shipping', async (ctx) => {
 
   const u1Display = userMentionLink(c1.userId, u1Name);
   const u2Display = userMentionLink(c2.userId, u2Name);
+  const timeLeftStr = formatRemainingTime(hours, minutes);
 
   const response = [
     'Couple of the day:',
     `${u1Display} + ${u2Display} - ❤️`,
     '',
-    'New couple of the day may be chosen in 24 hours 0 minutes',
+    `New couple of the day may be chosen in ${timeLeftStr}`,
   ].join('\n');
 
   await ctx.reply(response, {

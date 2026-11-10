@@ -719,7 +719,37 @@ export async function addBits(userId, username, fullName, amount) {
 }
 
 /**
- * Claim 24-hour daily reward of 500 Bits (⌬) atomically.
+ * Calculate time remaining until the next midnight reset in Indian Standard Time (IST, UTC+5:30)
+ * and return today's YYYY-MM-DD date key in IST.
+ */
+export function getTimeUntilMidnight() {
+  const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
+  const now = new Date();
+  
+  // Current time in IST
+  const nowIstMs = now.getTime() + IST_OFFSET_MS;
+  const nowIst = new Date(nowIstMs);
+
+  // Next midnight in IST: Year/Month/Day of IST + 1 day at 00:00:00.000
+  const y = nowIst.getUTCFullYear();
+  const m = nowIst.getUTCMonth();
+  const d = nowIst.getUTCDate();
+
+  const nextMidnightIstMs = Date.UTC(y, m, d + 1, 0, 0, 0, 0);
+  const diffMs = Math.max(0, nextMidnightIstMs - nowIstMs);
+
+  const hours = Math.floor(diffMs / (1000 * 60 * 60));
+  const minutes = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
+
+  // Today's calendar date in IST (YYYY-MM-DD)
+  const todayKey = nowIst.toISOString().slice(0, 10);
+
+  return { hours, minutes, todayKey };
+}
+
+/**
+ * Claim calendar-day daily reward of 500 Bits (⌬) atomically.
+ * Resets each day at midnight UTC.
  * Returns:
  *   { success: true, newBalance: number, bitsAwarded: 500 }
  *   or { success: false, remainingHours: number, remainingMinutes: number }
@@ -728,6 +758,7 @@ export async function claimDailyReward(userId, username = null, fullName = 'Play
   const numericUserId = Number(userId);
   const safeUsername = username ? String(username).trim() : null;
   const safeFullName = fullName || 'Player';
+  const { hours, minutes, todayKey } = getTimeUntilMidnight();
 
   try {
     // 1. Fetch current claim status
@@ -736,46 +767,35 @@ export async function claimDailyReward(userId, username = null, fullName = 'Play
       args: [numericUserId],
     });
 
-    const now = Date.now();
-    const COOLDOWN_MS = 24 * 60 * 60 * 1000; // 24 hours
-
     if (res.rows.length > 0) {
       const row = res.rows[0];
-      const lastClaimStr = row.last_daily_claim;
+      const lastClaimStr = row.last_daily_claim ? String(row.last_daily_claim).slice(0, 10) : null;
 
-      if (lastClaimStr) {
-        // Parse UTC timestamp from SQLite
-        const lastClaimTime = new Date(lastClaimStr.includes('Z') ? lastClaimStr : lastClaimStr + 'Z').getTime();
-        const elapsed = now - lastClaimTime;
-
-        if (elapsed < COOLDOWN_MS) {
-          const remainingMs = COOLDOWN_MS - elapsed;
-          const remainingHours = Math.floor(remainingMs / (1000 * 60 * 60));
-          const remainingMinutes = Math.floor((remainingMs % (1000 * 60 * 60)) / (1000 * 60));
-          return {
-            success: false,
-            remainingHours,
-            remainingMinutes,
-          };
-        }
+      // If user already claimed today (calendar-day match)
+      if (lastClaimStr === todayKey) {
+        return {
+          success: false,
+          remainingHours: hours,
+          remainingMinutes: minutes,
+        };
       }
     }
 
-    // 2. User is eligible (first time or >= 24h passed) - update balance and last_daily_claim
+    // 2. User is eligible (not claimed today) - update balance and last_daily_claim to todayKey
     const updateRes = await db.execute({
       sql: `
         INSERT INTO user_economy (user_id, username, full_name, bits, total_earned, last_daily_claim, updated_at)
-        VALUES (?, ?, ?, 500, 500, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        VALUES (?, ?, ?, 500, 500, ?, CURRENT_TIMESTAMP)
         ON CONFLICT(user_id) DO UPDATE SET
           bits = user_economy.bits + 500,
           total_earned = user_economy.total_earned + 500,
-          last_daily_claim = CURRENT_TIMESTAMP,
+          last_daily_claim = excluded.last_daily_claim,
           username = COALESCE(excluded.username, user_economy.username),
           full_name = COALESCE(excluded.full_name, user_economy.full_name),
           updated_at = CURRENT_TIMESTAMP
         RETURNING bits;
       `,
-      args: [numericUserId, safeUsername, safeFullName],
+      args: [numericUserId, safeUsername, safeFullName, todayKey],
     });
 
     const newBalance = updateRes.rows?.[0]?.bits !== undefined
@@ -791,8 +811,8 @@ export async function claimDailyReward(userId, username = null, fullName = 'Play
     console.error(`[Economy] Failed to claim daily reward for user ${userId}:`, err.message);
     return {
       success: false,
-      remainingHours: 24,
-      remainingMinutes: 0,
+      remainingHours: hours,
+      remainingMinutes: minutes,
     };
   }
 }
