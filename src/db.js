@@ -120,33 +120,74 @@ await db.execute(`
   );
 `);
 
-await db.execute(`
-  CREATE TABLE IF NOT EXISTS word_seek_stats (
-    user_id INTEGER NOT NULL,
-    chat_id TEXT NOT NULL,
-    username TEXT,
-    full_name TEXT,
-    points INTEGER DEFAULT 0,
-    wins INTEGER DEFAULT 0,
-    mode INTEGER DEFAULT 5,
-    PRIMARY KEY (user_id, chat_id, mode)
-  );
-`);
+// ----------------- Word Seek Schema & Table Migration -----------------
 
-// Migration to ensure mode column exists on existing word_seek_stats tables
-try {
-  await db.execute('ALTER TABLE word_seek_stats ADD COLUMN mode INTEGER DEFAULT 5');
-} catch (e) {
-  // Column already exists or table freshly created
+/**
+ * Idempotent Zero-Data-Loss schema rebuild to ensure word_seek_stats
+ * uses a 3-column composite primary key: PRIMARY KEY (user_id, chat_id, mode).
+ */
+export async function migrateWordSeekStatsSchema() {
+  try {
+    const tableRes = await db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='word_seek_stats'");
+    const currentSql = tableRes.rows?.[0]?.sql || '';
+
+    // Check if 3-column primary key already exists
+    const normalizedSql = currentSql.replace(/\s+/g, ' ').toLowerCase();
+    const hasThreeColPk =
+      normalizedSql.includes('primary key (user_id, chat_id, mode)') ||
+      normalizedSql.includes('primary key(user_id, chat_id, mode)') ||
+      normalizedSql.includes('primary key (user_id,chat_id,mode)');
+
+    if (hasThreeColPk) {
+      return; // Already migrated and healthy
+    }
+
+    console.log('[WordSeek DB Migration] Upgrading word_seek_stats to 3-column composite primary key (user_id, chat_id, mode)...');
+
+    const statements = [
+      {
+        sql: `
+          CREATE TABLE IF NOT EXISTS word_seek_stats_v2 (
+            user_id INTEGER NOT NULL,
+            chat_id TEXT NOT NULL,
+            username TEXT,
+            full_name TEXT,
+            points INTEGER DEFAULT 0,
+            wins INTEGER DEFAULT 0,
+            mode INTEGER NOT NULL DEFAULT 4,
+            PRIMARY KEY (user_id, chat_id, mode)
+          );
+        `,
+      },
+      {
+        sql: `
+          INSERT INTO word_seek_stats_v2 (user_id, chat_id, username, full_name, points, wins, mode)
+          SELECT
+            user_id,
+            CAST(chat_id AS TEXT),
+            MAX(username),
+            MAX(full_name),
+            SUM(COALESCE(points, 0)),
+            SUM(COALESCE(wins, 0)),
+            COALESCE(NULLIF(mode, 0), 4)
+          FROM word_seek_stats
+          GROUP BY user_id, CAST(chat_id AS TEXT), COALESCE(NULLIF(mode, 0), 4);
+        `,
+      },
+      { sql: 'DROP TABLE word_seek_stats;' },
+      { sql: 'ALTER TABLE word_seek_stats_v2 RENAME TO word_seek_stats;' },
+      { sql: 'CREATE INDEX IF NOT EXISTS idx_ws_chat_mode_pts ON word_seek_stats(chat_id, mode, points DESC, wins DESC);' },
+      { sql: 'CREATE INDEX IF NOT EXISTS idx_ws_mode_pts ON word_seek_stats(mode, points DESC, wins DESC);' },
+    ];
+
+    await db.batch(statements, 'write');
+    console.log('[WordSeek DB Migration] Successfully migrated word_seek_stats to 3-column composite PK with zero data loss.');
+  } catch (err) {
+    console.error('[WordSeek DB Migration] Migration error:', err.message);
+  }
 }
 
-// Covering indexes for fast Word Seek leaderboard queries
-try {
-  await db.execute('CREATE INDEX IF NOT EXISTS idx_ws_chat_mode_pts ON word_seek_stats(chat_id, mode, points DESC, wins DESC)');
-  await db.execute('CREATE INDEX IF NOT EXISTS idx_ws_mode_pts ON word_seek_stats(mode, points DESC, wins DESC)');
-} catch (e) {
-  // Index creation non-blocking
-}
+await migrateWordSeekStatsSchema();
 
 await db.execute(`
   CREATE TABLE IF NOT EXISTS imposter_words (
@@ -1175,13 +1216,18 @@ export const recordUndercoverResult = recordImposterResult;
 
 /**
  * Atomically record points and wins for a user in Word Seek alongside Bits reward in a single atomic transaction.
+ * Strictly requires mode in [4, 5, 6] and targets (user_id, chat_id, mode).
  */
 export async function recordWordSeekWinAtomic({ userId, chatId, username, fullName, points, bits, mode }) {
   const cleanUsername = username ? String(username).trim() : null;
   const cleanFullName = fullName || 'Player';
   const earnedPoints = Math.max(0, parseInt(points, 10) || 0);
   const earnedBits = Math.max(0, parseInt(bits, 10) || 0);
-  const wordMode = parseInt(mode, 10) || 5;
+
+  const cleanMode = Number(mode);
+  if (![4, 5, 6].includes(cleanMode)) {
+    throw new Error(`Invalid Word Seek mode: ${mode}`);
+  }
 
   const statements = [
     {
@@ -1194,7 +1240,7 @@ export async function recordWordSeekWinAtomic({ userId, chatId, username, fullNa
           points = word_seek_stats.points + excluded.points,
           wins = word_seek_stats.wins + 1
       `,
-      args: [Number(userId), String(chatId), cleanUsername, cleanFullName, earnedPoints, wordMode],
+      args: [Number(userId), String(chatId), cleanUsername, cleanFullName, earnedPoints, cleanMode],
     },
     {
       sql: `
@@ -1211,79 +1257,34 @@ export async function recordWordSeekWinAtomic({ userId, chatId, username, fullNa
     },
   ];
 
-  try {
-    await db.batch(statements, 'write');
-  } catch (err) {
-    console.error('[WordSeek DB] Batch transaction failed, attempting resilient fallback:', err.message);
-    // Resilient fallback if table has legacy composite key
-    try {
-      await db.execute({
-        sql: `
-          INSERT INTO word_seek_stats (user_id, chat_id, username, full_name, points, wins, mode)
-          VALUES (?, ?, ?, ?, ?, 1, ?)
-          ON CONFLICT(user_id, chat_id) DO UPDATE SET
-            username = COALESCE(excluded.username, word_seek_stats.username),
-            full_name = excluded.full_name,
-            points = word_seek_stats.points + excluded.points,
-            wins = word_seek_stats.wins + 1,
-            mode = excluded.mode
-        `,
-        args: [Number(userId), String(chatId), cleanUsername, cleanFullName, earnedPoints, wordMode],
-      });
-      await addBits(userId, cleanUsername, cleanFullName, earnedBits);
-    } catch (fallbackErr) {
-      console.error('[WordSeek DB] Failed to record Word Seek win in fallback:', fallbackErr.message);
-    }
-  }
+  await db.batch(statements, 'write');
 }
 
 /**
  * Atomically record points and wins for a user in Word Seek (with mode: 4, 5, 6).
  */
 export async function recordWordSeekWin(userId, chatId, username, fullName, points, mode = 5) {
-  try {
-    const cleanUsername = username ? String(username).trim() : null;
-    const cleanFullName = fullName || 'Player';
-    const earnedPoints = Math.max(0, parseInt(points, 10) || 0);
-    const wordMode = parseInt(mode, 10) || 5;
+  const cleanUsername = username ? String(username).trim() : null;
+  const cleanFullName = fullName || 'Player';
+  const earnedPoints = Math.max(0, parseInt(points, 10) || 0);
 
-    await db.execute({
-      sql: `
-        INSERT INTO word_seek_stats (user_id, chat_id, username, full_name, points, wins, mode)
-        VALUES (?, ?, ?, ?, ?, 1, ?)
-        ON CONFLICT(user_id, chat_id, mode) DO UPDATE SET
-          username = COALESCE(excluded.username, word_seek_stats.username),
-          full_name = excluded.full_name,
-          points = word_seek_stats.points + excluded.points,
-          wins = word_seek_stats.wins + 1
-      `,
-      args: [Number(userId), String(chatId), cleanUsername, cleanFullName, earnedPoints, wordMode],
-    });
-  } catch (err) {
-    // Fallback if table still has legacy 2-column primary key (user_id, chat_id)
-    try {
-      const cleanUsername = username ? String(username).trim() : null;
-      const cleanFullName = fullName || 'Player';
-      const earnedPoints = Math.max(0, parseInt(points, 10) || 0);
-      const wordMode = parseInt(mode, 10) || 5;
-
-      await db.execute({
-        sql: `
-          INSERT INTO word_seek_stats (user_id, chat_id, username, full_name, points, wins, mode)
-          VALUES (?, ?, ?, ?, ?, 1, ?)
-          ON CONFLICT(user_id, chat_id) DO UPDATE SET
-            username = COALESCE(excluded.username, word_seek_stats.username),
-            full_name = excluded.full_name,
-            points = word_seek_stats.points + excluded.points,
-            wins = word_seek_stats.wins + 1,
-            mode = excluded.mode
-        `,
-        args: [Number(userId), String(chatId), cleanUsername, cleanFullName, earnedPoints, wordMode],
-      });
-    } catch (innerErr) {
-      console.error('[WordSeek DB] Failed to record Word Seek win:', innerErr.message);
-    }
+  const cleanMode = Number(mode);
+  if (![4, 5, 6].includes(cleanMode)) {
+    throw new Error(`Invalid Word Seek mode: ${mode}`);
   }
+
+  await db.execute({
+    sql: `
+      INSERT INTO word_seek_stats (user_id, chat_id, username, full_name, points, wins, mode)
+      VALUES (?, ?, ?, ?, ?, 1, ?)
+      ON CONFLICT(user_id, chat_id, mode) DO UPDATE SET
+        username = COALESCE(excluded.username, word_seek_stats.username),
+        full_name = excluded.full_name,
+        points = word_seek_stats.points + excluded.points,
+        wins = word_seek_stats.wins + 1
+    `,
+    args: [Number(userId), String(chatId), cleanUsername, cleanFullName, earnedPoints, cleanMode],
+  });
 }
 
 /**
