@@ -1571,6 +1571,7 @@ export async function getLatestShipRecord(chatId) {
  * Fetch all eligible candidates for a chat.
  * Pulls from shipping_candidates first, and automatically backfills from
  * existing game activity tables (Keynes, Word Seek, Quiz, Imposter) for this chat.
+ * Strictly deduplicates by user_id.
  */
 export async function getShippingCandidates(chatId) {
   try {
@@ -1592,11 +1593,21 @@ export async function getShippingCandidates(chatId) {
       `,
       args: [String(chatId), String(chatId), String(chatId), String(chatId), String(chatId)],
     });
-    return (res.rows || []).map((r) => ({
-      userId: Number(r.user_id),
-      username: r.username,
-      firstName: r.first_name,
-    }));
+
+    const uniqueMap = new Map();
+    for (const row of res.rows || []) {
+      const uid = String(row.user_id);
+      if (!uid || uid === 'undefined' || uid === 'null' || uid === '0') continue;
+      if (!uniqueMap.has(uid)) {
+        uniqueMap.set(uid, {
+          userId: Number(row.user_id),
+          username: row.username || null,
+          firstName: row.first_name || 'Member',
+        });
+      }
+    }
+
+    return Array.from(uniqueMap.values());
   } catch (err) {
     console.error(`[Shipping DB] Failed to fetch candidates for ${chatId}:`, err.message);
     return [];

@@ -91,15 +91,36 @@ shippingComposer.command('shipping', async (ctx) => {
     }
   }
 
-  const candidates = await getShippingCandidates(chatId);
-  if (!candidates || candidates.length < 2) {
+  const rawCandidates = await getShippingCandidates(chatId);
+  // Strict deduplication by String(userId)
+  const uniqueMap = new Map();
+  for (const c of rawCandidates || []) {
+    const uid = String(c.userId || c.user_id);
+    if (!uid || uid === 'undefined' || uid === 'null' || uid === '0') continue;
+    if (!uniqueMap.has(uid)) {
+      uniqueMap.set(uid, c);
+    }
+  }
+  const candidates = Array.from(uniqueMap.values());
+
+  if (candidates.length < 2) {
     return ctx.reply('Not enough active members yet to choose a pair.');
   }
 
-  // Shuffle and pick 2 distinct candidates
-  const shuffled = [...candidates].sort(() => 0.5 - Math.random());
-  const c1 = shuffled[0];
-  const c2 = shuffled[1];
+  // Fisher-Yates shuffle to guarantee uniform random ordering
+  for (let i = candidates.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+  }
+
+  const c1 = candidates[0];
+  const c2 = candidates[1];
+
+  // Hard safety assertion: prevent self-pairing
+  if (String(c1.userId) === String(c2.userId)) {
+    console.error(`[Shipping] Self-shipping guard triggered for chat ${chatId}: user ${c1.userId}`);
+    return ctx.reply('Not enough active members yet to choose a pair.');
+  }
 
   const u1Name = c1.firstName || (c1.username ? `@${c1.username}` : 'Member');
   const u2Name = c2.firstName || (c2.username ? `@${c2.username}` : 'Member');
