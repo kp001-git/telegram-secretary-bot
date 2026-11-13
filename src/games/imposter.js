@@ -24,7 +24,7 @@ export const pendingGuesses = new Map();
 
 const DEV_FOOTER = 'dev: <a href="https://t.me/souldumpp">Soul</a>';
 const ENTRY_FEE = 50; // 50 Bits per player
-const LOBBY_TIMEOUT_MS = 3 * 60 * 1000; // 3 minutes auto-abort
+const LOBBY_IDLE_TIMEOUT_MS = 20 * 60 * 1000; // 20 minutes idle cleanup safeguard
 
 /**
  * Levenshtein distance calculation to allow typo tolerance (<= 1 edit distance).
@@ -181,39 +181,32 @@ function renderLobbyCard(session) {
   const hostDisplay = userLink(session.hostUserId, session.hostName);
 
   return [
-    '<b>Imposter</b>',
-    '━━━━━━━━━━━━━━━━━━━━',
-    `Host: ${hostDisplay}`,
-    `Stake: ${ENTRY_FEE} ⌬ Bits`,
-    `Pot: ${session.pot} ⌬ Bits`,
-    '',
-    `Players (${count}/10):`,
+    '<b>IMPOSTER LOBBY</b>',
+    '─────────────────────────────',
+    `<b>Host:</b> ${hostDisplay}`,
+    `<b>Players (${count}/10):</b>`,
     playerList,
-    '━━━━━━━━━━━━━━━━━━━━',
-    'Need at least 3 players to start.',
-    'Auto-aborts in 3 minutes if unstarted.',
     '',
+    '<i>Tap Join below. Host or an admin can start once enough players join.</i>',
+    '─────────────────────────────',
     DEV_FOOTER,
   ].join('\n');
 }
 
 /**
- * Build the lobby inline keyboard.
+ * Build the lobby inline keyboard with clean 2-row layout.
+ * Row 1: Join Game
+ * Row 2: Start Game | Cancel
  */
-function buildLobbyKeyboard(chatId, botUsername, canStart = false) {
+function buildLobbyKeyboard(chatId, botUsername) {
   const cleanUsername = String(botUsername || 'Kaelg_Bot').replace(/^@/, '');
   const joinUrl = `https://t.me/${cleanUsername}?start=imp_join_${chatId}`;
 
-  const kb = new InlineKeyboard()
+  return new InlineKeyboard()
     .url('Join Game (50 ⌬)', joinUrl)
-    .row();
-
-  if (canStart) {
-    kb.text('Start Game', `imp_start_${chatId}`);
-  }
-  kb.text('Cancel Game', `imp_cancel_${chatId}`);
-
-  return kb;
+    .row()
+    .text('Start Game', `imp_start_${chatId}`)
+    .text('Cancel', `imp_cancel_${chatId}`);
 }
 
 /**
@@ -381,7 +374,7 @@ export async function startImposterLobby(ctx) {
 
   activeImposterGames.set(chatId, session);
 
-  // Lobby 3-minute inactivity auto-abort timer
+  // Idle safeguard: auto-cancel lobby silently after 20 minutes of inactivity
   session.lobbyTimer = setTimeout(async () => {
     const s = activeImposterGames.get(chatId);
     if (s && s.status === 'lobby') {
@@ -392,10 +385,10 @@ export async function startImposterLobby(ctx) {
       } catch {}
       await cleanUpGameSession(chatId, true);
     }
-  }, LOBBY_TIMEOUT_MS);
+  }, LOBBY_IDLE_TIMEOUT_MS);
 
   const lobbyText = renderLobbyCard(session);
-  const keyboard = buildLobbyKeyboard(chatId, botUsername, false);
+  const keyboard = buildLobbyKeyboard(chatId, botUsername);
 
   const sent = await ctx.reply(lobbyText, {
     parse_mode: 'HTML',
@@ -483,9 +476,8 @@ export async function handleImposterJoin(ctx, chatId) {
 
   // Update group lobby message
   const botUsername = await getBotUsername(ctx);
-  const canStart = session.players.length >= 3;
   const lobbyText = renderLobbyCard(session);
-  const keyboard = buildLobbyKeyboard(chatId, botUsername, canStart);
+  const keyboard = buildLobbyKeyboard(chatId, botUsername);
 
   try {
     await ctx.api.editMessageText(session.chatId, session.messageId, lobbyText, {
@@ -1395,116 +1387,167 @@ export async function finalizeImposterGame(session, api, winnerType, outcomeText
 // Backward compatibility alias
 export const finalizeUndercoverGame = finalizeImposterGame;
 
+/**
+ * Check if a user has authority to control (start/cancel) the Imposter game:
+ * 1. Bot owner (ashenliving or process.env.OWNER_ID)
+ * 2. Lobby host (session.hostUserId or session.hostId)
+ * 3. Group administrator or creator
+ */
+export async function canControlLobby(ctx, session) {
+  const userId = ctx.from?.id;
+  if (!userId) return false;
+
+  const username = (ctx.from?.username || '').toLowerCase();
+  const ownerId = Number(process.env.OWNER_ID) || null;
+
+  // Bot owner
+  if (username === 'ashenliving' || (ownerId && userId === ownerId)) {
+    return true;
+  }
+
+  // Lobby host
+  if (
+    (session.hostUserId && String(userId) === String(session.hostUserId)) ||
+    (session.hostId && String(userId) === String(session.hostId))
+  ) {
+    return true;
+  }
+
+  // Group admin
+  return await isGroupAdmin(ctx.api, session.chatId, userId);
+}
+
+/**
+ * Shared Start Game Handler (for /startimposter command and imp_start callback).
+ */
+export async function handleStartImposter(ctx) {
+  const chatId = String(ctx.chat?.id || ctx.match?.[1]);
+  const session = activeImposterGames.get(chatId);
+
+  const isCallback = Boolean(ctx.callbackQuery);
+
+  if (!session) {
+    const text = 'No active Imposter game in this chat.';
+    if (isCallback) {
+      return ctx.answerCallbackQuery({ text, show_alert: true });
+    }
+    return ctx.reply(text, { reply_parameters: { message_id: ctx.message?.message_id } });
+  }
+
+  if (session.status !== 'lobby') {
+    const text = 'Game is already in progress.';
+    if (isCallback) {
+      return ctx.answerCallbackQuery({ text, show_alert: true });
+    }
+    return ctx.reply(text, { reply_parameters: { message_id: ctx.message?.message_id } });
+  }
+
+  const authorized = await canControlLobby(ctx, session);
+  if (!authorized) {
+    const text = 'Only the lobby host or group admins can start the game.';
+    if (isCallback) {
+      return ctx.answerCallbackQuery({ text, show_alert: true });
+    }
+    return ctx.reply(text, { reply_parameters: { message_id: ctx.message?.message_id } });
+  }
+
+  if (session.players.length < 3) {
+    const text = `Need at least 3 players to start. Current: ${session.players.length}`;
+    if (isCallback) {
+      return ctx.answerCallbackQuery({ text, show_alert: true });
+    }
+    return ctx.reply(text, { reply_parameters: { message_id: ctx.message?.message_id } });
+  }
+
+  if (isCallback) {
+    await ctx.answerCallbackQuery({ text: 'Starting Imposter match.' });
+  }
+
+  await startImposterMatch(session, ctx.api);
+}
+
+/**
+ * Shared Cancel Game Handler (for /endimposter command and imp_cancel callback).
+ */
+export async function handleCancelImposter(ctx) {
+  const chatId = String(ctx.chat?.id || ctx.match?.[1]);
+  const session = activeImposterGames.get(chatId);
+
+  const isCallback = Boolean(ctx.callbackQuery);
+
+  if (!session) {
+    const text = 'No active Imposter game in this chat.';
+    if (isCallback) {
+      return ctx.answerCallbackQuery({ text, show_alert: true });
+    }
+    return ctx.reply(text, { reply_parameters: { message_id: ctx.message?.message_id } });
+  }
+
+  const authorized = await canControlLobby(ctx, session);
+  if (!authorized) {
+    const text = 'Only the lobby host or group admins can cancel the game.';
+    if (isCallback) {
+      return ctx.answerCallbackQuery({ text, show_alert: true });
+    }
+    return ctx.reply(text, { reply_parameters: { message_id: ctx.message?.message_id } });
+  }
+
+  const callerName = ctx.from?.first_name || ctx.from?.username || 'Host/Admin';
+  const callerMention = userLink(ctx.from?.id, callerName);
+
+  await cleanUpGameSession(chatId, true);
+
+  if (isCallback) {
+    await ctx.answerCallbackQuery({ text: 'Game cancelled. All stakes refunded.' });
+  }
+
+  const endCard = [
+    '<b>Imposter Game Cancelled</b>',
+    '─────────────────────────────',
+    `The lobby was closed by ${callerMention}.`,
+  ].join('\n');
+
+  if (isCallback && session.messageId) {
+    try {
+      await ctx.editMessageText(endCard, {
+        parse_mode: 'HTML',
+        link_preview_options: { is_disabled: true },
+        disable_web_page_preview: true,
+      });
+      return;
+    } catch {}
+  }
+
+  await ctx.reply(endCard, {
+    parse_mode: 'HTML',
+    reply_parameters: ctx.message?.message_id ? { message_id: ctx.message.message_id } : undefined,
+    link_preview_options: { is_disabled: true },
+    disable_web_page_preview: true,
+  });
+}
+
 // ----------------- Command & Lobby Callback Listeners -----------------
 
 imposterComposer.command(['imposter', 'imp', 'undercover', 'uc', 'spyfall'], async (ctx) => {
   await startImposterLobby(ctx);
 });
 
+imposterComposer.command(['startimposter', 'impstart'], async (ctx) => {
+  if (ctx.chat?.type === 'private') return;
+  await handleStartImposter(ctx);
+});
+
 imposterComposer.command(['endimposter', 'stopimposter', 'cancelgame', 'uccancel', 'impcancel'], async (ctx) => {
-  // Scope: Group chats only
-  if (ctx.chat?.type === 'private') {
-    return;
-  }
-
-  const chatId = String(ctx.chat.id);
-  const session = activeImposterGames.get(chatId);
-
-  if (!session) {
-    return ctx.reply('No active Imposter game in this chat.', {
-      reply_parameters: { message_id: ctx.message?.message_id },
-    });
-  }
-
-  const userId = ctx.from?.id;
-  const username = (ctx.from?.username || '').toLowerCase();
-  const ownerId = Number(process.env.OWNER_ID) || null;
-
-  // Permissions:
-  // 1. Bot owner (@ashenliving or process.env.OWNER_ID)
-  // 2. Lobby creator/host (session.hostUserId or session.hostId)
-  // 3. Group creator/admin
-  const isOwner = username === 'ashenliving' || (ownerId && userId === ownerId);
-  const isHost = userId && (String(userId) === String(session.hostUserId) || String(userId) === String(session.hostId));
-  const isAdmin = await isGroupAdmin(ctx.api, chatId, userId);
-
-  if (!isOwner && !isHost && !isAdmin) {
-    return ctx.reply('Only admins or the game host can end the match.', {
-      reply_parameters: { message_id: ctx.message?.message_id },
-    });
-  }
-
-  await cleanUpGameSession(chatId, true);
-
-  const endCard = [
-    '<b>Imposter Game Cancelled</b>',
-    '─────────────────────────────',
-    'The match was terminated by host/admin.',
-  ].join('\n');
-
-  await ctx.reply(endCard, {
-    parse_mode: 'HTML',
-    reply_parameters: { message_id: ctx.message?.message_id },
-  });
+  if (ctx.chat?.type === 'private') return;
+  await handleCancelImposter(ctx);
 });
 
-// Lobby: Start Game Button
+// Lobby: Start Game Button (imp_start_<chatId> or uc_start_<chatId>)
 imposterComposer.callbackQuery(/^(?:imp|uc)_start_(.+)$/, async (ctx) => {
-  const chatId = ctx.match[1];
-  const session = activeImposterGames.get(chatId);
-
-  if (!session || session.status !== 'lobby') {
-    return ctx.answerCallbackQuery({ text: 'Lobby is no longer active.', show_alert: true });
-  }
-
-  const userId = ctx.from.id;
-  const isHost = String(userId) === String(session.hostUserId);
-  const isAdmin = await isGroupAdmin(ctx.api, chatId, userId);
-
-  if (!isHost && !isAdmin) {
-    return ctx.answerCallbackQuery({
-      text: 'Only the game host or group admins can start the game.',
-      show_alert: true,
-    });
-  }
-
-  if (session.players.length < 3) {
-    return ctx.answerCallbackQuery({
-      text: `Need at least 3 players to start. Current: ${session.players.length}`,
-      show_alert: true,
-    });
-  }
-
-  await ctx.answerCallbackQuery({ text: 'Starting Imposter match.' });
-  await startImposterMatch(session, ctx.api);
+  await handleStartImposter(ctx);
 });
 
-// Lobby: Cancel Game Button
+// Lobby: Cancel Game Button (imp_cancel_<chatId> or uc_cancel_<chatId>)
 imposterComposer.callbackQuery(/^(?:imp|uc)_cancel_(.+)$/, async (ctx) => {
-  const chatId = ctx.match[1];
-  const session = activeImposterGames.get(chatId);
-
-  if (!session || session.status !== 'lobby') {
-    return ctx.answerCallbackQuery({ text: 'Lobby is no longer active.', show_alert: true });
-  }
-
-  const userId = ctx.from.id;
-  const isHost = String(userId) === String(session.hostUserId);
-  const isAdmin = await isGroupAdmin(ctx.api, chatId, userId);
-
-  if (!isHost && !isAdmin) {
-    return ctx.answerCallbackQuery({
-      text: 'Only the game host or group admins can cancel the game.',
-      show_alert: true,
-    });
-  }
-
-  await cleanUpGameSession(chatId, true);
-  await ctx.answerCallbackQuery({ text: 'Game cancelled. All stakes refunded.' });
-
-  try {
-    await ctx.editMessageText('Game was cancelled. All stakes have been refunded.', {
-      parse_mode: 'HTML',
-    });
-  } catch {}
+  await handleCancelImposter(ctx);
 });
