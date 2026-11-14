@@ -60,196 +60,232 @@ function clearDuelLocks(session) {
  * Alias: /rr
  */
 duelComposer.command(['roulette', 'rr'], async (ctx) => {
-  // 1. Group Chats Only
-  if (ctx.chat?.type === 'private') {
-    return ctx.reply('Sorry, Russian Roulette duels can only be fought in group chats.', {
+  try {
+    // 1. Group Chats Only
+    if (ctx.chat?.type === 'private') {
+      return ctx.reply('Sorry, Russian Roulette duels can only be fought in group chats.', {
+        reply_parameters: ctx.message?.message_id ? { message_id: ctx.message.message_id } : undefined,
+      });
+    }
+
+    const chatId = String(ctx.chat.id);
+    const challengerUser = ctx.from;
+    if (!challengerUser) {
+      return ctx.reply('Failed to identify challenger. Please try again.');
+    }
+    const challengerId = challengerUser.id;
+
+    // Active Duel Lock Check for Challenger
+    if (userDuelLocks.has(challengerId)) {
+      return ctx.reply('You already have a duel pending or in progress! Finish or cancel it first.', {
+        reply_parameters: { message_id: ctx.message.message_id },
+      });
+    }
+
+    // Robust argument extraction using ctx.match or ctx.message.text
+    let argString = '';
+    if (typeof ctx.match === 'string') {
+      argString = ctx.match.trim();
+    } else {
+      const fullText = (ctx.message?.text || '').trim();
+      argString = fullText.replace(/^\/(?:roulette|rr)(?:@\w+)?\s*/i, '').trim();
+    }
+
+    const tokens = argString ? argString.split(/\s+/).filter(Boolean) : [];
+
+    let targetUser = null;
+    let wagerAmount = null;
+
+    // Inspect reply_to_message safely
+    const replyMsg = ctx.message?.reply_to_message;
+    const isValidReplyTarget = Boolean(
+      replyMsg &&
+      replyMsg.from &&
+      !replyMsg.forum_topic_created
+    );
+
+    // Case A: Replying to someone's message (text, sticker, media, etc.)
+    if (isValidReplyTarget) {
+      targetUser = replyMsg.from;
+      // Find the first token that represents a positive number
+      for (const token of tokens) {
+        const val = parseInt(token, 10);
+        if (!isNaN(val) && val > 0) {
+          wagerAmount = val;
+          break;
+        }
+      }
+    } else {
+      // Case B: Mentions someone via @username or token argument
+      // Examples: /roulette @username 50 or /roulette 50 @username
+      if (tokens.length >= 2) {
+        const numIdx = tokens.findIndex((t) => /^\d+$/.test(t));
+        if (numIdx !== -1) {
+          wagerAmount = parseInt(tokens[numIdx], 10);
+          const userToken = tokens.find((_, i) => i !== numIdx);
+          if (userToken) {
+            targetUser = await resolveTargetUser(ctx, userToken);
+          }
+        }
+      } else if (tokens.length === 1 && !/^\d+$/.test(tokens[0])) {
+        // e.g. /roulette @username with no amount specified
+        targetUser = await resolveTargetUser(ctx, tokens[0]);
+      }
+    }
+
+    if (!targetUser) {
+      return ctx.reply(
+        'Usage:\n• Reply to any user message with <code>/roulette &lt;amount&gt;</code>\n• Or type <code>/roulette @username &lt;amount&gt;</code> (or <code>/rr</code>)',
+        {
+          parse_mode: 'HTML',
+          reply_parameters: { message_id: ctx.message.message_id },
+        }
+      );
+    }
+
+    // Self or Bot Check
+    if (targetUser.id === challengerId) {
+      return ctx.reply('You cannot challenge yourself to a duel.', {
+        reply_parameters: { message_id: ctx.message.message_id },
+      });
+    }
+    if (targetUser.is_bot) {
+      return ctx.reply('Bots cannot participate in Russian Roulette duels.', {
+        reply_parameters: { message_id: ctx.message.message_id },
+      });
+    }
+
+    // Active Duel Lock Check for Opponent
+    if (userDuelLocks.has(targetUser.id)) {
+      const oppLabel = targetUser.first_name || (targetUser.username ? `@${targetUser.username}` : 'Opponent');
+      return ctx.reply(`${escapeHtml(oppLabel)} is already engaged in an active duel.`, {
+        reply_parameters: { message_id: ctx.message.message_id },
+      });
+    }
+
+    // Wager Validation
+    if (wagerAmount === null || isNaN(wagerAmount) || wagerAmount < MIN_WAGER) {
+      return ctx.reply(`Please specify a valid wager amount (minimum ${MIN_WAGER} ⌬ Bits).`, {
+        reply_parameters: { message_id: ctx.message.message_id },
+      });
+    }
+    if (wagerAmount > MAX_WAGER) {
+      return ctx.reply(`Maximum wager is ${MAX_WAGER} ⌬ Bits.`, {
+        reply_parameters: { message_id: ctx.message.message_id },
+      });
+    }
+
+    // Balance Check for Challenger & Opponent
+    const [challengerEco, opponentEco] = await Promise.all([
+      getUserEconomy(challengerId),
+      getUserEconomy(targetUser.id),
+    ]);
+
+    const challengerBits = challengerEco?.bits || 0;
+    const opponentBits = opponentEco?.bits || 0;
+    const opponentDisplay = targetUser.first_name || (targetUser.username ? `@${targetUser.username}` : 'Opponent');
+
+    if (challengerBits < wagerAmount) {
+      return ctx.reply(
+        `You don't have enough Bits for this wager! Your balance: <b>${challengerBits} ⌬</b>`,
+        {
+          parse_mode: 'HTML',
+          reply_parameters: { message_id: ctx.message.message_id },
+        }
+      );
+    }
+
+    if (opponentBits < wagerAmount) {
+      return ctx.reply(
+        `${escapeHtml(opponentDisplay)} doesn't have enough Bits for a ${wagerAmount} Bits duel (Balance: <b>${opponentBits} ⌬</b>).`,
+        {
+          parse_mode: 'HTML',
+          reply_parameters: { message_id: ctx.message.message_id },
+        }
+      );
+    }
+
+    // Setup Duel Session
+    const duelId = crypto.randomUUID().slice(0, 8);
+    const challengerName = [challengerUser.first_name, challengerUser.last_name].filter(Boolean).join(' ') || challengerUser.first_name || 'Challenger';
+    const opponentName = [targetUser.first_name, targetUser.last_name].filter(Boolean).join(' ') || targetUser.first_name || 'Opponent';
+
+    const session = {
+      duelId,
+      chatId,
+      messageId: null,
+      amount: wagerAmount,
+      pot: wagerAmount * 2,
+      status: 'pending', // 'pending' | 'active' | 'finished' | 'cancelled'
+      challenger: {
+        id: challengerId,
+        name: challengerName,
+        username: challengerUser.username || null,
+      },
+      opponent: {
+        id: targetUser.id,
+        name: opponentName,
+        username: targetUser.username || null,
+      },
+      bulletChamber: Math.floor(Math.random() * 6), // 0 to 5
+      firstShooter: Math.random() < 0.5 ? 'challenger' : 'opponent',
+      expiryTimer: null,
+      createdAt: Date.now(),
+    };
+
+    activeDuels.set(duelId, session);
+    userDuelLocks.set(challengerId, duelId);
+    userDuelLocks.set(targetUser.id, duelId);
+
+    // 60-Second Expiry Timer
+    session.expiryTimer = setTimeout(async () => {
+      const d = activeDuels.get(duelId);
+      if (d && d.status === 'pending') {
+        clearDuelLocks(d);
+        try {
+          await ctx.api.editMessageText(
+            d.chatId,
+            d.messageId,
+            `<b>RUSSIAN ROULETTE DUEL</b>\n─────────────────────────────\n<i>Duel expired — opponent didn't show up.</i>`,
+            { parse_mode: 'HTML' }
+          );
+        } catch {}
+      }
+    }, CHALLENGE_EXPIRY_MS);
+
+    const challengerMention = userMentionLink(challengerId, challengerName);
+    const opponentMention = userMentionLink(targetUser.id, opponentName);
+
+    const cardText = [
+      '<b>RUSSIAN ROULETTE DUEL</b>',
+      '─────────────────────────────',
+      `<b>Challenger:</b> ${challengerMention}`,
+      `<b>Opponent:</b> ${opponentMention}`,
+      `<b>Wager:</b> ${wagerAmount} Bits each (<b>Pot:</b> ${wagerAmount * 2} Bits)`,
+      '',
+      `<i>${opponentMention}, you have 60s to accept or back down.</i>`,
+      '─────────────────────────────',
+      DEV_FOOTER,
+    ].join('\n');
+
+    const keyboard = new InlineKeyboard()
+      .text('Accept Duel', `duel_accept:${duelId}`)
+      .text('Decline', `duel_decline:${duelId}`);
+
+    const sent = await ctx.reply(cardText, {
+      parse_mode: 'HTML',
+      reply_markup: keyboard,
+      link_preview_options: { is_disabled: true },
+      disable_web_page_preview: true,
+    });
+
+    session.messageId = sent.message_id;
+  } catch (err) {
+    console.error('[roulette] error:', err);
+    return ctx.reply('Failed to start roulette duel. Please try again.', {
       reply_parameters: ctx.message?.message_id ? { message_id: ctx.message.message_id } : undefined,
     });
   }
-
-  const chatId = String(ctx.chat.id);
-  const challengerUser = ctx.from;
-  if (!challengerUser) return;
-  const challengerId = challengerUser.id;
-
-  // Active Duel Lock Check for Challenger
-  if (userDuelLocks.has(challengerId)) {
-    return ctx.reply('You already have a duel pending or in progress! Finish or cancel it first.', {
-      reply_parameters: { message_id: ctx.message.message_id },
-    });
-  }
-
-  const rawText = (ctx.message?.text || '').trim();
-  const parts = rawText.split(/\s+/).slice(1); // remove command
-
-  let targetUser = null;
-  let wagerAmount = null;
-
-  // Case A: Reply to someone's message
-  if (ctx.message?.reply_to_message?.from) {
-    targetUser = ctx.message.reply_to_message.from;
-    // The first argument should be amount
-    if (parts.length > 0) {
-      wagerAmount = parseInt(parts[0], 10);
-    }
-  } else {
-    // Case B: Mentions username or ID -> /roulette @username 100 or /roulette 100 @username
-    if (parts.length >= 2) {
-      const p0 = parts[0];
-      const p1 = parts[1];
-
-      if (/^\d+$/.test(p0) && !/^\d+$/.test(p1)) {
-        wagerAmount = parseInt(p0, 10);
-        targetUser = await resolveTargetUser(ctx, p1);
-      } else if (!/^\d+$/.test(p0) && /^\d+$/.test(p1)) {
-        targetUser = await resolveTargetUser(ctx, p0);
-        wagerAmount = parseInt(p1, 10);
-      }
-    }
-  }
-
-  if (!targetUser) {
-    return ctx.reply(
-      'Usage:\n• Reply to a user with <code>/roulette &lt;amount&gt;</code>\n• Or type <code>/roulette @username &lt;amount&gt;</code> (or <code>/rr</code>)',
-      {
-        parse_mode: 'HTML',
-        reply_parameters: { message_id: ctx.message.message_id },
-      }
-    );
-  }
-
-  // Self or Bot Check
-  if (targetUser.id === challengerId) {
-    return ctx.reply('You cannot challenge yourself to a duel.', {
-      reply_parameters: { message_id: ctx.message.message_id },
-    });
-  }
-  if (targetUser.is_bot) {
-    return ctx.reply('Bots cannot participate in Russian Roulette duels.', {
-      reply_parameters: { message_id: ctx.message.message_id },
-    });
-  }
-
-  // Active Duel Lock Check for Opponent
-  if (userDuelLocks.has(targetUser.id)) {
-    return ctx.reply(`${targetUser.first_name || 'Opponent'} is already engaged in an active duel.`, {
-      reply_parameters: { message_id: ctx.message.message_id },
-    });
-  }
-
-  // Wager Validation
-  if (isNaN(wagerAmount) || wagerAmount < MIN_WAGER) {
-    return ctx.reply(`Minimum wager is ${MIN_WAGER} ⌬ Bits.`, {
-      reply_parameters: { message_id: ctx.message.message_id },
-    });
-  }
-  if (wagerAmount > MAX_WAGER) {
-    return ctx.reply(`Maximum wager is ${MAX_WAGER} ⌬ Bits.`, {
-      reply_parameters: { message_id: ctx.message.message_id },
-    });
-  }
-
-  // Balance Check for Challenger & Opponent
-  const [challengerEco, opponentEco] = await Promise.all([
-    getUserEconomy(challengerId),
-    getUserEconomy(targetUser.id),
-  ]);
-
-  if ((challengerEco.bits || 0) < wagerAmount) {
-    return ctx.reply(
-      `You don't have enough Bits for this wager! Your balance: <b>${challengerEco.bits || 0} ⌬</b>`,
-      {
-        parse_mode: 'HTML',
-        reply_parameters: { message_id: ctx.message.message_id },
-      }
-    );
-  }
-
-  if ((opponentEco.bits || 0) < wagerAmount) {
-    return ctx.reply(
-      `${escapeHtml(targetUser.first_name || 'Opponent')} does not have enough Bits (${opponentEco.bits || 0} ⌬) for this wager.`,
-      {
-        parse_mode: 'HTML',
-        reply_parameters: { message_id: ctx.message.message_id },
-      }
-    );
-  }
-
-  // Setup Duel Session
-  const duelId = crypto.randomUUID().slice(0, 8);
-  const challengerName = [challengerUser.first_name, challengerUser.last_name].filter(Boolean).join(' ') || challengerUser.first_name || 'Challenger';
-  const opponentName = [targetUser.first_name, targetUser.last_name].filter(Boolean).join(' ') || targetUser.first_name || 'Opponent';
-
-  const session = {
-    duelId,
-    chatId,
-    messageId: null,
-    amount: wagerAmount,
-    pot: wagerAmount * 2,
-    status: 'pending', // 'pending' | 'active' | 'finished' | 'cancelled'
-    challenger: {
-      id: challengerId,
-      name: challengerName,
-      username: challengerUser.username || null,
-    },
-    opponent: {
-      id: targetUser.id,
-      name: opponentName,
-      username: targetUser.username || null,
-    },
-    bulletChamber: Math.floor(Math.random() * 6), // 0 to 5
-    firstShooter: Math.random() < 0.5 ? 'challenger' : 'opponent',
-    expiryTimer: null,
-    createdAt: Date.now(),
-  };
-
-  activeDuels.set(duelId, session);
-  userDuelLocks.set(challengerId, duelId);
-  userDuelLocks.set(targetUser.id, duelId);
-
-  // 60-Second Expiry Timer
-  session.expiryTimer = setTimeout(async () => {
-    const d = activeDuels.get(duelId);
-    if (d && d.status === 'pending') {
-      clearDuelLocks(d);
-      try {
-        await ctx.api.editMessageText(
-          d.chatId,
-          d.messageId,
-          `<b>RUSSIAN ROULETTE DUEL</b>\n─────────────────────────────\n<i>Duel expired — opponent didn't show up.</i>`,
-          { parse_mode: 'HTML' }
-        );
-      } catch {}
-    }
-  }, CHALLENGE_EXPIRY_MS);
-
-  const challengerMention = userMentionLink(challengerId, challengerName);
-  const opponentMention = userMentionLink(targetUser.id, opponentName);
-
-  const cardText = [
-    '<b>RUSSIAN ROULETTE DUEL</b>',
-    '─────────────────────────────',
-    `<b>Challenger:</b> ${challengerMention}`,
-    `<b>Opponent:</b> ${opponentMention}`,
-    `<b>Wager:</b> ${wagerAmount} Bits each (<b>Pot:</b> ${wagerAmount * 2} Bits)`,
-    '',
-    `<i>${opponentMention}, you have 60s to accept or back down.</i>`,
-    '─────────────────────────────',
-    DEV_FOOTER,
-  ].join('\n');
-
-  const keyboard = new InlineKeyboard()
-    .text('Accept Duel', `duel_accept:${duelId}`)
-    .text('Decline', `duel_decline:${duelId}`);
-
-  const sent = await ctx.reply(cardText, {
-    parse_mode: 'HTML',
-    reply_markup: keyboard,
-    link_preview_options: { is_disabled: true },
-    disable_web_page_preview: true,
-  });
-
-  session.messageId = sent.message_id;
 });
 
 /**
