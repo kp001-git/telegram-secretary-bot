@@ -976,6 +976,89 @@ export async function deductBits(userId, amount) {
 }
 
 /**
+ * Atomically lock/escrow wager amount from both dueling players in a single write batch.
+ * If either player has insufficient balance, rolls back cleanly and returns false.
+ */
+export async function lockDuelEscrow(user1Id, user2Id, amount) {
+  const wager = Math.floor(Number(amount));
+  if (wager <= 0) return false;
+
+  const statements = [
+    {
+      sql: `
+        UPDATE user_economy
+        SET bits = bits - ?, updated_at = CURRENT_TIMESTAMP
+        WHERE user_id = ? AND bits >= ?
+      `,
+      args: [wager, Number(user1Id), wager],
+    },
+    {
+      sql: `
+        UPDATE user_economy
+        SET bits = bits - ?, updated_at = CURRENT_TIMESTAMP
+        WHERE user_id = ? AND bits >= ?
+      `,
+      args: [wager, Number(user2Id), wager],
+    },
+  ];
+
+  try {
+    const batchRes = await db.batch(statements, 'write');
+    // Ensure both statements updated exactly 1 row
+    const r1 = batchRes[0]?.rowsAffected ?? 0;
+    const r2 = batchRes[1]?.rowsAffected ?? 0;
+
+    if (r1 === 1 && r2 === 1) {
+      return true;
+    }
+
+    // Partial deduction safeguard: refund if one succeeded and other failed
+    if (r1 === 1 && r2 !== 1) {
+      await addBits(user1Id, null, 'Player', wager);
+    } else if (r2 === 1 && r1 !== 1) {
+      await addBits(user2Id, null, 'Player', wager);
+    }
+
+    return false;
+  } catch (err) {
+    console.error('[Duel DB] Escrow lock error:', err.message);
+    return false;
+  }
+}
+
+/**
+ * Award Russian Roulette duel pot to the survivor and credit total_earned.
+ */
+export async function awardDuelPot(winnerId, winnerUsername, winnerFullName, potAmount) {
+  const pot = Math.floor(Number(potAmount));
+  if (pot <= 0) return;
+
+  try {
+    await db.execute({
+      sql: `
+        INSERT INTO user_economy (user_id, username, full_name, bits, total_earned, updated_at)
+        VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(user_id) DO UPDATE SET
+          bits = user_economy.bits + excluded.bits,
+          total_earned = user_economy.total_earned + excluded.bits,
+          username = COALESCE(excluded.username, user_economy.username),
+          full_name = COALESCE(excluded.full_name, user_economy.full_name),
+          updated_at = CURRENT_TIMESTAMP
+      `,
+      args: [
+        Number(winnerId),
+        winnerUsername ? String(winnerUsername).trim() : null,
+        winnerFullName || 'Player',
+        pot,
+        pot,
+      ],
+    });
+  } catch (err) {
+    console.error(`[Duel DB] Failed to award pot to ${winnerId}:`, err.message);
+  }
+}
+
+/**
  * Fetch current user economy stats (bits, total_earned, rank).
  */
 export async function getUserEconomy(userId) {

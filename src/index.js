@@ -24,6 +24,7 @@ import { keynesComposer, dropHourlyGames, restoreActiveGamesOnStartup } from './
 import { quizComposer } from './games/quiz.js';
 import { wordSeekComposer, handleWordSeekGuess } from './games/wordseek.js';
 import { shippingComposer } from './games/shipping.js';
+import { duelComposer } from './games/duel.js';
 import {
   imposterComposer,
   handleImposterJoin,
@@ -309,6 +310,7 @@ async function executeHelp(ctx) {
     '• /seeklb ── Word Seek leaderboard',
     '• /johnmay ── Keynesian average arena',
     '• /quiz ── Multi-round trivia arena',
+    '• /roulette (or /rr) ── 1v1 Russian Roulette Bits duel',
     '• /shipping ── Couple of the day',
     '• /last ── Last chosen couples',
     '• /mystats ── Your shipping stats',
@@ -798,6 +800,7 @@ bot.use(quizComposer);
 bot.use(wordSeekComposer);
 bot.use(imposterComposer);
 bot.use(shippingComposer);
+bot.use(duelComposer);
 
 // Register Telegram command listeners
 bot.command('start', executeStart);
@@ -1292,6 +1295,7 @@ async function registerCommandsWithRetry(retries = 3) {
         { command: 'seeklb', description: 'Word Seek leaderboard' },
         { command: 'johnmay', description: 'Start Keynesian average contest' },
         { command: 'quiz', description: 'Start trivia contest arena' },
+        { command: 'roulette', description: '1v1 Russian Roulette Bits duel' },
         { command: 'shipping', description: 'Choose couple of the day' },
         { command: 'last', description: 'Last chosen couples' },
         { command: 'mystats', description: 'Your shipping stats' },
