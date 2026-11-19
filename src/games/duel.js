@@ -18,9 +18,9 @@ export const userDuelLocks = new Map();
 
 const DEV_FOOTER = 'dev: <a href="https://t.me/souldumpp">Soul</a>';
 const CHALLENGE_EXPIRY_MS = 60 * 1000; // 60 seconds
+const TURN_TIMEOUT_MS = 45 * 1000; // 45 seconds per turn
 const MIN_WAGER = 10;
 const MAX_WAGER = 100000;
-const CHAMBER_DELAY_MS = 2000;
 
 function escapeHtml(text) {
   if (!text) return '';
@@ -51,6 +51,10 @@ function clearDuelLocks(session) {
   if (session.expiryTimer) {
     clearTimeout(session.expiryTimer);
     session.expiryTimer = null;
+  }
+  if (session.turnTimer) {
+    clearTimeout(session.turnTimer);
+    session.turnTimer = null;
   }
   activeDuels.delete(session.duelId);
 }
@@ -229,7 +233,10 @@ duelComposer.command(['roulette', 'rr'], async (ctx) => {
       },
       bulletChamber: Math.floor(Math.random() * 6), // 0 to 5
       firstShooter: Math.random() < 0.5 ? 'challenger' : 'opponent',
+      chamberIndex: 0,
+      currentShooterId: null,
       expiryTimer: null,
+      turnTimer: null,
       createdAt: Date.now(),
     };
 
@@ -390,111 +397,201 @@ duelComposer.callbackQuery(/^duel_accept:(.+)$/, async (ctx) => {
     return;
   }
 
-  // Run Live 6-Chamber Russian Roulette Animation Sequence
-  runDuelSequence(session, ctx.api).catch((err) => {
-    console.error(`[Duel] Error executing duel ${session.duelId}:`, err);
-    clearDuelLocks(session);
-  });
+  // Determine first shooter
+  const firstShooter = session.firstShooter === 'challenger' ? session.challenger : session.opponent;
+  session.currentShooterId = firstShooter.id;
+  session.chamberIndex = 0;
+
+  // Render initial turn card with manual pull button
+  await renderTurnPrompt(session, ctx.api, 'The cylinder has been spun and locked into place.');
+  startTurnTimer(session, ctx.api);
 });
 
 /**
- * Sequence runner with live single-message chamber edits
+ * Start or reset the 45-second per-turn countdown.
+ * If the active player fails to pull the trigger, they forfeit.
  */
-async function runDuelSequence(session, api) {
-  const { chatId, messageId, pot, amount, bulletChamber, challenger, opponent } = session;
+function startTurnTimer(session, api) {
+  if (session.turnTimer) {
+    clearTimeout(session.turnTimer);
+    session.turnTimer = null;
+  }
 
-  // Step 0: Cylinder spinning
+  session.turnTimer = setTimeout(async () => {
+    const s = activeDuels.get(session.duelId);
+    if (!s || s.status !== 'active') return;
+
+    // Timeout: current shooter forfeits, other player wins pot
+    const cowardId = s.currentShooterId;
+    const coward = cowardId === s.challenger.id ? s.challenger : s.opponent;
+    const winner = cowardId === s.challenger.id ? s.opponent : s.challenger;
+
+    s.status = 'finished';
+
+    try {
+      await awardDuelPot(winner.id, winner.username, winner.name, s.pot);
+    } catch (err) {
+      console.error('[Duel] Error awarding pot on timeout:', err);
+    }
+
+    const cowardMention = userMentionLink(coward.id, coward.name);
+    const winnerMention = userMentionLink(winner.id, winner.name);
+
+    const timeoutText = [
+      `<b>RUSSIAN ROULETTE — POT: ${s.pot} BITS</b>`,
+      '─────────────────────────────',
+      `⏰ <b>Time's up!</b> ${cowardMention} hesitated for too long and forfeited!`,
+      '',
+      `<b>Winner:</b> ${winnerMention} (+${s.pot} Bits)`,
+      `<b>Forfeit:</b> ${cowardMention} (-${s.amount} Bits)`,
+      '─────────────────────────────',
+      DEV_FOOTER,
+    ].join('\n');
+
+    try {
+      await api.editMessageText(s.chatId, s.messageId, timeoutText, {
+        parse_mode: 'HTML',
+        link_preview_options: { is_disabled: true },
+        disable_web_page_preview: true,
+      });
+    } catch (err) {
+      console.warn('[Duel] Timeout edit error:', err.message);
+    }
+
+    clearDuelLocks(s);
+  }, TURN_TIMEOUT_MS);
+}
+
+/**
+ * Render the turn card showing whose turn it is to pull the trigger
+ */
+async function renderTurnPrompt(session, api, previousActionText = '') {
+  const { chatId, messageId, pot, chamberIndex, currentShooterId, challenger, opponent } = session;
+  const currentShooter = currentShooterId === challenger.id ? challenger : opponent;
+  const currentMention = userMentionLink(currentShooter.id, currentShooter.name);
+
+  const lines = [
+    `<b>RUSSIAN ROULETTE — POT: ${pot} BITS</b>`,
+    '─────────────────────────────',
+  ];
+
+  if (previousActionText) {
+    lines.push(previousActionText);
+    lines.push('');
+  }
+
+  lines.push(`Chamber: <b>${chamberIndex + 1} / 6</b>`);
+  lines.push(`Current Turn: 🎯 ${currentMention}`);
+  lines.push('');
+  lines.push(`<i>${escapeHtml(currentShooter.name)}, press the button below to pull the trigger (45s)!</i>`);
+  lines.push('─────────────────────────────');
+  lines.push(DEV_FOOTER);
+
+  const keyboard = new InlineKeyboard().text('💥 Pull Trigger', `duel_pull:${session.duelId}`);
+
   try {
-    await api.editMessageText(
-      chatId,
-      messageId,
-      [
-        `<b>RUSSIAN ROULETTE — POT: ${pot} BITS</b>`,
-        '─────────────────────────────',
-        '<i>Spinning the 6-chamber cylinder...</i>',
-        '<i>Click... click... click...</i>',
-      ].join('\n'),
-      { parse_mode: 'HTML' }
-    );
-  } catch {}
-
-  await sleep(CHAMBER_DELAY_MS);
-
-  // Turn alternation: if firstShooter is challenger, p1 is challenger, p2 is opponent
-  const shooterA = session.firstShooter === 'challenger' ? challenger : opponent;
-  const shooterB = session.firstShooter === 'challenger' ? opponent : challenger;
-
-  for (let chamberIdx = 0; chamberIdx <= bulletChamber; chamberIdx++) {
-    const isLiveRound = chamberIdx === bulletChamber;
-    const currentShooter = chamberIdx % 2 === 0 ? shooterA : shooterB;
-    const nextShooter = chamberIdx % 2 === 0 ? shooterB : shooterA;
-
-    const currentMention = userMentionLink(currentShooter.id, currentShooter.name);
-    const nextMention = userMentionLink(nextShooter.id, nextShooter.name);
-
-    if (!isLiveRound) {
-      // Empty chamber (*CLICK*)
-      const chamberText = [
-        `<b>RUSSIAN ROULETTE — POT: ${pot} BITS</b>`,
-        '─────────────────────────────',
-        `Chamber ${chamberIdx + 1}/6 — ${currentMention} pulls the trigger...`,
-        '<b>*CLICK*</b> — Empty chamber. Survived.',
-        '',
-        `<i>Passing the revolver to ${nextMention}...</i>`,
-        '─────────────────────────────',
-        DEV_FOOTER,
-      ].join('\n');
-
-      try {
-        await api.editMessageText(chatId, messageId, chamberText, {
-          parse_mode: 'HTML',
-          link_preview_options: { is_disabled: true },
-          disable_web_page_preview: true,
-        });
-      } catch (err) {
-        if (!err.message?.includes('message is not modified')) {
-          console.warn('[Duel] Edit chamber warn:', err.message);
-        }
-      }
-
-      await sleep(CHAMBER_DELAY_MS);
-    } else {
-      // Live round (*BANG!*)
-      const survivor = nextShooter;
-      const eliminated = currentShooter;
-
-      // Award pot to survivor
-      await awardDuelPot(survivor.id, survivor.username, survivor.name, pot);
-
-      const survivorMention = userMentionLink(survivor.id, survivor.name);
-      const eliminatedMention = userMentionLink(eliminated.id, eliminated.name);
-
-      const finalBangText = [
-        `<b>RUSSIAN ROULETTE — POT: ${pot} BITS</b>`,
-        '─────────────────────────────',
-        `Chamber ${chamberIdx + 1}/6 — ${eliminatedMention} pulls the trigger...`,
-        '<b>*BANG!*</b>',
-        '',
-        `<b>Winner:</b> ${survivorMention} (+${pot} Bits)`,
-        `<b>Eliminated:</b> ${eliminatedMention} (-${amount} Bits)`,
-        '─────────────────────────────',
-        DEV_FOOTER,
-      ].join('\n');
-
-      try {
-        await api.editMessageText(chatId, messageId, finalBangText, {
-          parse_mode: 'HTML',
-          link_preview_options: { is_disabled: true },
-          disable_web_page_preview: true,
-        });
-      } catch (err) {
-        console.error('[Duel] Final edit error:', err.message);
-      }
-
-      // Cleanup
-      clearDuelLocks(session);
-      break;
+    await api.editMessageText(chatId, messageId, lines.join('\n'), {
+      parse_mode: 'HTML',
+      reply_markup: keyboard,
+      link_preview_options: { is_disabled: true },
+      disable_web_page_preview: true,
+    });
+  } catch (err) {
+    if (!err.message?.includes('message is not modified')) {
+      console.warn('[Duel] renderTurnPrompt error:', err.message);
     }
   }
 }
+
+/**
+ * Callback: duel_pull:<duelId>
+ * Handles manual trigger pulling by the active shooter.
+ */
+duelComposer.callbackQuery(/^duel_pull:(.+)$/, async (ctx) => {
+  const duelId = ctx.match[1];
+  const session = activeDuels.get(duelId);
+
+  if (!session || session.status !== 'active') {
+    return ctx.answerCallbackQuery({ text: 'This duel is no longer active.', show_alert: true });
+  }
+
+  const clickerId = ctx.from?.id;
+
+  // Bystander check
+  if (clickerId !== session.challenger.id && clickerId !== session.opponent.id) {
+    return ctx.answerCallbackQuery({
+      text: '⚠️ You are not a participant in this duel!',
+      show_alert: true,
+    });
+  }
+
+  // Not your turn check
+  if (clickerId !== session.currentShooterId) {
+    return ctx.answerCallbackQuery({
+      text: '⚠️ It is not your turn to pull the trigger! Wait for your opponent.',
+      show_alert: true,
+    });
+  }
+
+  // Clear current turn timer
+  if (session.turnTimer) {
+    clearTimeout(session.turnTimer);
+    session.turnTimer = null;
+  }
+
+  const chamber = session.chamberIndex;
+  const isBang = chamber === session.bulletChamber;
+  const currentShooter = clickerId === session.challenger.id ? session.challenger : session.opponent;
+  const opponent = clickerId === session.challenger.id ? session.opponent : session.challenger;
+  const currentMention = userMentionLink(currentShooter.id, currentShooter.name);
+  const opponentMention = userMentionLink(opponent.id, opponent.name);
+
+  if (isBang) {
+    // 💥 BANG! Player is eliminated
+    session.status = 'finished';
+    await ctx.answerCallbackQuery({ text: '💥 BANG! Live round fired!' });
+
+    // Award pot to survivor
+    try {
+      await awardDuelPot(opponent.id, opponent.username, opponent.name, session.pot);
+    } catch (err) {
+      console.error('[Duel] Error awarding pot on BANG:', err);
+    }
+
+    const bangText = [
+      `<b>RUSSIAN ROULETTE — POT: ${session.pot} BITS</b>`,
+      '─────────────────────────────',
+      `Chamber ${chamber + 1}/6 — ${currentMention} pulled the trigger...`,
+      '💥 <b>*BANG!*</b> The live round discharged!',
+      '',
+      `👑 <b>Winner:</b> ${opponentMention} (+${session.pot} Bits)`,
+      `💀 <b>Eliminated:</b> ${currentMention} (-${session.amount} Bits)`,
+      '─────────────────────────────',
+      DEV_FOOTER,
+    ].join('\n');
+
+    try {
+      await ctx.editMessageText(bangText, {
+        parse_mode: 'HTML',
+        link_preview_options: { is_disabled: true },
+        disable_web_page_preview: true,
+      });
+    } catch (err) {
+      console.warn('[Duel] Final BANG edit error:', err.message);
+    }
+
+    clearDuelLocks(session);
+  } else {
+    // *CLICK* Survived! Pass revolver to opponent
+    await ctx.answerCallbackQuery({ text: '💨 *CLICK* Empty chamber! You survived!' });
+
+    session.chamberIndex += 1;
+    session.currentShooterId = opponent.id;
+
+    const actionText = `Chamber ${chamber + 1}/6: ${currentMention} pulled the trigger...\n💨 <b>*CLICK*</b> — Empty chamber. Survived!\n<i>Passed revolver to ${opponentMention}.</i>`;
+
+    await renderTurnPrompt(session, ctx.api, actionText);
+    startTurnTimer(session, ctx.api);
+  }
+});
 
