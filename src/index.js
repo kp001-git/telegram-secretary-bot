@@ -26,6 +26,11 @@ import { wordSeekComposer, handleWordSeekGuess } from './games/wordseek.js';
 import { shippingComposer } from './games/shipping.js';
 import { duelComposer } from './games/duel.js';
 import {
+  unoComposer,
+  handleUnoInlineQuery,
+  handleUnoChosenInlineResult,
+} from './games/uno.js';
+import {
   imposterComposer,
   handleImposterJoin,
   handleImposterRoleView,
@@ -302,6 +307,9 @@ async function executeHelp(ctx) {
     '<b>COMMAND DIRECTORY</b>',
     '─────────────────────────────',
     '<b>GAMES</b>',
+    '• /uno [wager] ── Open multiplayer UNO game lobby',
+    '• /startuno ── Start UNO match (Admin/Host)',
+    '• /enduno ── Cancel or end UNO match (Admin/Host)',
     '• /imposter ── Open a new Imposter game lobby',
     '• /startimposter ── Start the open Imposter lobby (Admin/Host)',
     '• /endimposter ── Cancel or end active Imposter game (Admin/Host)',
@@ -801,6 +809,11 @@ bot.use(wordSeekComposer);
 bot.use(imposterComposer);
 bot.use(shippingComposer);
 bot.use(duelComposer);
+bot.use(unoComposer);
+
+// Inline Query & ChosenInlineResult Handlers for UNO
+bot.on('inline_query', handleUnoInlineQuery);
+bot.on('chosen_inline_result', handleUnoChosenInlineResult);
 
 // Register Telegram command listeners
 bot.command('start', executeStart);
@@ -1285,6 +1298,9 @@ async function registerCommandsWithRetry(retries = 3) {
         { command: 'give', description: 'Transfer Bits to another player' },
         { command: 'rich', description: 'Wealth ranking leaderboard' },
         { command: 'daily', description: 'Claim 24-hour bonus' },
+        { command: 'uno', description: 'Open multiplayer UNO game lobby' },
+        { command: 'startuno', description: 'Start open UNO lobby (Admin/Host)' },
+        { command: 'enduno', description: 'End current UNO game (Admin/Host)' },
         { command: 'imposter', description: 'Open a new Imposter game lobby' },
         { command: 'startimposter', description: 'Start the open Imposter lobby (Admin/Host)' },
         { command: 'endimposter', description: 'Cancel or end active Imposter game (Admin/Host)' },

@@ -120,6 +120,18 @@ await db.execute(`
   );
 `);
 
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS uno_stats (
+    user_id INTEGER NOT NULL,
+    chat_id TEXT NOT NULL,
+    username TEXT,
+    full_name TEXT,
+    games_played INTEGER DEFAULT 0,
+    wins INTEGER DEFAULT 0,
+    PRIMARY KEY (user_id, chat_id)
+  );
+`);
+
 // ----------------- Word Seek Schema & Table Migration -----------------
 
 /**
@@ -1790,6 +1802,99 @@ export async function getUserShippingStats(userId) {
   } catch (err) {
     console.error(`[Shipping DB] Failed to fetch user shipping stats for ${userId}:`, err.message);
     return { totalChats: 0, totalTimes: 0 };
+  }
+}
+
+/**
+ * Record UNO match results atomically and update user stats.
+ */
+export async function recordUnoResult(chatId, winner, allPlayers = []) {
+  try {
+    const statements = [];
+
+    for (const player of allPlayers) {
+      const isWinner = String(player.id) === String(winner.id);
+      statements.push({
+        sql: `
+          INSERT INTO uno_stats (user_id, chat_id, username, full_name, games_played, wins)
+          VALUES (?, ?, ?, ?, 1, ?)
+          ON CONFLICT(user_id, chat_id) DO UPDATE SET
+            username = excluded.username,
+            full_name = excluded.full_name,
+            games_played = uno_stats.games_played + 1,
+            wins = uno_stats.wins + excluded.wins
+        `,
+        args: [
+          Number(player.id),
+          String(chatId),
+          player.username || null,
+          player.name || 'Player',
+          isWinner ? 1 : 0,
+        ],
+      });
+    }
+
+    if (statements.length > 0) {
+      await db.batch(statements, 'write');
+    }
+  } catch (err) {
+    console.error(`[Uno DB] Failed to record UNO result in ${chatId}:`, err.message);
+  }
+}
+
+/**
+ * Escrow buy-ins for an entire list of players in UNO match atomically.
+ */
+export async function lockUnoPotEscrow(players, wager) {
+  if (!wager || wager <= 0) return true;
+  try {
+    const statements = [];
+    for (const p of players) {
+      statements.push({
+        sql: `
+          UPDATE user_economy
+          SET bits = bits - ?, updated_at = CURRENT_TIMESTAMP
+          WHERE user_id = ? AND bits >= ?
+        `,
+        args: [Number(wager), Number(p.id), Number(wager)],
+      });
+    }
+
+    const results = await db.batch(statements, 'write');
+    const allDeducted = results.every((r) => r.rowsAffected === 1);
+    if (!allDeducted) {
+      // Refund those that were deducted
+      for (let i = 0; i < results.length; i++) {
+        if (results[i].rowsAffected === 1) {
+          await addBits(players[i].id, wager);
+        }
+      }
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.error('[Uno DB] Failed to lock UNO pot escrow:', err.message);
+    return false;
+  }
+}
+
+/**
+ * Refund escrowed UNO wagers to players if game was cancelled/ended early.
+ */
+export async function refundUnoWagers(players, wager) {
+  if (!wager || wager <= 0 || !players || players.length === 0) return;
+  try {
+    const statements = players.map((p) => ({
+      sql: `
+        UPDATE user_economy
+        SET bits = bits + ?, updated_at = CURRENT_TIMESTAMP
+        WHERE user_id = ?
+      `,
+      args: [Number(wager), Number(p.id)],
+    }));
+    await db.batch(statements, 'write');
+  } catch (err) {
+    console.error('[Uno DB] Failed to refund UNO wagers:', err.message);
   }
 }
 
