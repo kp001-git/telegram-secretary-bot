@@ -132,6 +132,27 @@ await db.execute(`
   );
 `);
 
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS uno_notify_subs (
+    chat_id TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    username TEXT,
+    full_name TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (chat_id, user_id)
+  );
+`);
+
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS uno_group_settings (
+    chat_id TEXT PRIMARY KEY,
+    mode TEXT DEFAULT 'classic',
+    join_open INTEGER DEFAULT 1,
+    turn_timeout INTEGER DEFAULT 60,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+`);
+
 // ----------------- Word Seek Schema & Table Migration -----------------
 
 /**
@@ -1895,6 +1916,142 @@ export async function refundUnoWagers(players, wager) {
     await db.batch(statements, 'write');
   } catch (err) {
     console.error('[Uno DB] Failed to refund UNO wagers:', err.message);
+  }
+}
+
+/**
+ * Get group-scoped UNO leaderboard strictly filtered by chat_id.
+ */
+export async function getGroupUnoLeaderboard(chatId, limit = 10) {
+  try {
+    const res = await db.execute({
+      sql: `
+        SELECT user_id, username, full_name, games_played, wins,
+               CASE WHEN games_played > 0 THEN (CAST(wins AS REAL) / games_played) * 100.0 ELSE 0.0 END as win_pct
+        FROM uno_stats
+        WHERE chat_id = ? AND games_played > 0
+        ORDER BY wins DESC, win_pct DESC, games_played DESC
+        LIMIT ?
+      `,
+      args: [String(chatId), Number(limit)],
+    });
+
+    return (res.rows || []).map((r) => ({
+      userId: Number(r.user_id),
+      username: r.username,
+      fullName: r.full_name,
+      gamesPlayed: Number(r.games_played) || 0,
+      wins: Number(r.wins) || 0,
+      winPct: (Number(r.win_pct) || 0).toFixed(1),
+    }));
+  } catch (err) {
+    console.error(`[Uno DB] Failed to fetch group leaderboard for ${chatId}:`, err.message);
+    return [];
+  }
+}
+
+/**
+ * Toggle user opt-in notification for new UNO games in a group.
+ */
+export async function toggleUnoNotification(chatId, userId, username, fullName) {
+  try {
+    const check = await db.execute({
+      sql: 'SELECT 1 FROM uno_notify_subs WHERE chat_id = ? AND user_id = ?',
+      args: [String(chatId), Number(userId)],
+    });
+
+    if (check.rows && check.rows.length > 0) {
+      await db.execute({
+        sql: 'DELETE FROM uno_notify_subs WHERE chat_id = ? AND user_id = ?',
+        args: [String(chatId), Number(userId)],
+      });
+      return { subscribed: false };
+    } else {
+      await db.execute({
+        sql: `
+          INSERT INTO uno_notify_subs (chat_id, user_id, username, full_name)
+          VALUES (?, ?, ?, ?)
+        `,
+        args: [String(chatId), Number(userId), username || null, fullName || 'Player'],
+      });
+      return { subscribed: true };
+    }
+  } catch (err) {
+    console.error(`[Uno DB] Failed to toggle notification for ${userId} in ${chatId}:`, err.message);
+    return { error: err.message };
+  }
+}
+
+/**
+ * Get all opted-in notification subscribers for a chat.
+ */
+export async function getUnoSubscribers(chatId) {
+  try {
+    const res = await db.execute({
+      sql: 'SELECT user_id, username, full_name FROM uno_notify_subs WHERE chat_id = ?',
+      args: [String(chatId)],
+    });
+    return (res.rows || []).map((r) => ({
+      userId: Number(r.user_id),
+      username: r.username,
+      fullName: r.full_name,
+    }));
+  } catch (err) {
+    console.error(`[Uno DB] Failed to get subscribers for ${chatId}:`, err.message);
+    return [];
+  }
+}
+
+/**
+ * Get group settings for UNO
+ */
+export async function getUnoGroupSettings(chatId) {
+  try {
+    const res = await db.execute({
+      sql: 'SELECT mode, join_open, turn_timeout FROM uno_group_settings WHERE chat_id = ?',
+      args: [String(chatId)],
+    });
+    if (res.rows && res.rows.length > 0) {
+      const r = res.rows[0];
+      return {
+        mode: r.mode || 'classic',
+        joinOpen: r.join_open !== 0,
+        turnTimeout: Number(r.turn_timeout) || 60,
+      };
+    }
+    return { mode: 'classic', joinOpen: true, turnTimeout: 60 };
+  } catch (err) {
+    console.error(`[Uno DB] Failed to get settings for ${chatId}:`, err.message);
+    return { mode: 'classic', joinOpen: true, turnTimeout: 60 };
+  }
+}
+
+/**
+ * Update group settings for UNO
+ */
+export async function setUnoGroupSettings(chatId, { mode, joinOpen, turnTimeout }) {
+  try {
+    const current = await getUnoGroupSettings(chatId);
+    const newMode = mode !== undefined ? mode : current.mode;
+    const newJoin = joinOpen !== undefined ? (joinOpen ? 1 : 0) : (current.joinOpen ? 1 : 0);
+    const newTimeout = turnTimeout !== undefined ? turnTimeout : current.turnTimeout;
+
+    await db.execute({
+      sql: `
+        INSERT INTO uno_group_settings (chat_id, mode, join_open, turn_timeout, updated_at)
+        VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(chat_id) DO UPDATE SET
+          mode = excluded.mode,
+          join_open = excluded.join_open,
+          turn_timeout = excluded.turn_timeout,
+          updated_at = CURRENT_TIMESTAMP
+      `,
+      args: [String(chatId), newMode, newJoin, newTimeout],
+    });
+    return { mode: newMode, joinOpen: Boolean(newJoin), turnTimeout: newTimeout };
+  } catch (err) {
+    console.error(`[Uno DB] Failed to save settings for ${chatId}:`, err.message);
+    return null;
   }
 }
 
