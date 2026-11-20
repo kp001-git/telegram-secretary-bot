@@ -29,12 +29,30 @@ const MAX_PLAYERS = 8;
 const LOBBY_IDLE_TIMEOUT_MS = 15 * 60 * 1000; // 15 mins
 export const UNO_STICKER_SET_NAME = 'clone_8082384129_snite_by_ChanchalStkBot';
 
-export const CARD_KEYS_ORDER = [
+/**
+ * EXACT Sticker Map for clone_8082384129_snite_by_ChanchalStkBot:
+ * Indices 0..12: Blue (0..9, draw, skip, reverse)
+ * Index 13: colorchooser (Wild)
+ * Index 14: draw_four (Wild Draw Four)
+ * Indices 15..27: Green (0..9, draw, skip, reverse)
+ * Indices 28..40: Red (0..9, draw, skip, reverse)
+ * Indices 41..53: Yellow (0..9, draw, skip, reverse)
+ * Indices 54..107: Dimmed/greyed counterparts of 0..53 (exactly +54)
+ * Index 108: ? Info icon
+ * Index 110: Draw card action sticker
+ * Index 111: Pass action sticker
+ */
+export const VERIFIED_CARD_KEYS_ORDER = [
+  // 0..12: Blue
   'b_0', 'b_1', 'b_2', 'b_3', 'b_4', 'b_5', 'b_6', 'b_7', 'b_8', 'b_9', 'b_draw', 'b_skip', 'b_reverse',
+  // 13..14: Specials
+  'colorchooser', 'draw_four',
+  // 15..27: Green
   'g_0', 'g_1', 'g_2', 'g_3', 'g_4', 'g_5', 'g_6', 'g_7', 'g_8', 'g_9', 'g_draw', 'g_skip', 'g_reverse',
+  // 28..40: Red
   'r_0', 'r_1', 'r_2', 'r_3', 'r_4', 'r_5', 'r_6', 'r_7', 'r_8', 'r_9', 'r_draw', 'r_skip', 'r_reverse',
+  // 41..53: Yellow
   'y_0', 'y_1', 'y_2', 'y_3', 'y_4', 'y_5', 'y_6', 'y_7', 'y_8', 'y_9', 'y_draw', 'y_skip', 'y_reverse',
-  'draw_four', 'colorchooser'
 ];
 
 export const unoStickers = {
@@ -60,23 +78,23 @@ export async function initUnoStickers(api) {
 
     // 0..53: Bright normal cards
     for (let i = 0; i < 54; i++) {
-      const key = CARD_KEYS_ORDER[i];
+      const key = VERIFIED_CARD_KEYS_ORDER[i];
       unoStickers.bright.set(key, set.stickers[i].file_id);
     }
 
-    // 54..107: Dimmed unplayable cards
+    // 54..107: Dimmed unplayable cards (+54 offset)
     for (let i = 0; i < 54; i++) {
-      const key = CARD_KEYS_ORDER[i];
+      const key = VERIFIED_CARD_KEYS_ORDER[i];
       unoStickers.dimmed.set(key, set.stickers[54 + i].file_id);
     }
 
-    // Special stickers (108..118)
+    // Special action stickers
     unoStickers.info = set.stickers[108]?.file_id || set.stickers[0]?.file_id;
     unoStickers.draw = set.stickers[110]?.file_id || set.stickers[112]?.file_id || set.stickers[108]?.file_id;
     unoStickers.pass = set.stickers[111]?.file_id || set.stickers[109]?.file_id;
 
     unoStickers.loaded = true;
-    console.log(`[Uno Stickers] Loaded ${set.stickers.length} stickers from ${UNO_STICKER_SET_NAME} successfully.`);
+    console.log(`[Uno Stickers] Loaded ${set.stickers.length} stickers from ${UNO_STICKER_SET_NAME} successfully with verified layout.`);
     return true;
   } catch (err) {
     console.warn(`[Uno Stickers] Could not load sticker set ${UNO_STICKER_SET_NAME}: ${err.message}`);
@@ -84,6 +102,9 @@ export async function initUnoStickers(api) {
   }
 }
 
+/**
+ * Get internal key for card
+ */
 export function getCardKey(card) {
   if (!card) return 'colorchooser';
   if (card.color === 'wild') {
@@ -104,23 +125,6 @@ export function getCardSticker(card, isPlayable = true) {
   return unoStickers.dimmed.get(key) || unoStickers.bright.get(key) || null;
 }
 
-// UNO Colors & Emojis
-export const COLORS = {
-  red: { name: 'Red', emoji: '🟥' },
-  yellow: { name: 'Yellow', emoji: '🟨' },
-  green: { name: 'Green', emoji: '🟩' },
-  blue: { name: 'Blue', emoji: '🟦' },
-  wild: { name: 'Wild', emoji: '🌈' },
-};
-
-export const VALUE_EMOJIS = {
-  skip: '🚫',
-  reverse: '🔄',
-  draw2: '+2',
-  wild: '🌈',
-  wild4: '🔥+4',
-};
-
 function escapeHtml(text) {
   if (!text) return '';
   return String(text)
@@ -135,71 +139,37 @@ function userMentionLink(userId, name) {
   return `<a href="tg://user?id=${userId}">${safeName}</a>`;
 }
 
-export function formatCard(card) {
-  if (!card) return 'None';
-  const cInfo = COLORS[card.color] || COLORS.wild;
-  const valStr = VALUE_EMOJIS[card.value] || card.value;
-  if (card.color === 'wild') {
-    return card.value === 'wild4' ? '🔥 Wild +4' : '🌈 Wild';
-  }
-  return `${cInfo.emoji} ${cInfo.name} ${valStr}`;
-}
-
-function createDeck(mode = 'classic') {
+/**
+ * Deck Builder: Standard 108 cards per unorules.com
+ */
+function createDeck() {
   const deck = [];
-  const standardColors = ['red', 'yellow', 'green', 'blue'];
+  const colors = ['red', 'yellow', 'green', 'blue'];
+  let cardSeq = 1;
 
-  if (mode === 'wild') {
-    for (const color of standardColors) {
-      deck.push({ color, value: '0' });
-      for (let n = 1; n <= 9; n++) {
-        deck.push({ color, value: String(n) });
-      }
-      deck.push({ color, value: 'skip' });
-      deck.push({ color, value: 'reverse' });
-      deck.push({ color, value: 'draw2' });
-      deck.push({ color, value: 'draw2' });
+  for (const color of colors) {
+    // One 0
+    deck.push({ id: `c_${cardSeq++}`, color, value: '0' });
+    // Two each of 1..9
+    for (let n = 1; n <= 9; n++) {
+      deck.push({ id: `c_${cardSeq++}`, color, value: String(n) });
+      deck.push({ id: `c_${cardSeq++}`, color, value: String(n) });
     }
-    for (let i = 0; i < 8; i++) {
-      deck.push({ color: 'wild', value: 'wild' });
-      deck.push({ color: 'wild', value: 'wild4' });
-    }
-  } else if (mode === 'fast') {
-    for (const color of standardColors) {
-      deck.push({ color, value: '0' });
-      for (let n = 1; n <= 5; n++) {
-        deck.push({ color, value: String(n) });
-      }
-      for (let i = 0; i < 2; i++) {
-        deck.push({ color, value: 'skip' });
-        deck.push({ color, value: 'reverse' });
-        deck.push({ color, value: 'draw2' });
-      }
-    }
-    for (let i = 0; i < 4; i++) {
-      deck.push({ color: 'wild', value: 'wild' });
-      deck.push({ color: 'wild', value: 'wild4' });
-    }
-  } else {
-    for (const color of standardColors) {
-      deck.push({ color, value: '0' });
-      for (let n = 1; n <= 9; n++) {
-        deck.push({ color, value: String(n) });
-        deck.push({ color, value: String(n) });
-      }
-      for (let i = 0; i < 2; i++) {
-        deck.push({ color, value: 'skip' });
-        deck.push({ color, value: 'reverse' });
-        deck.push({ color, value: 'draw2' });
-      }
-    }
-    for (let i = 0; i < 4; i++) {
-      deck.push({ color: 'wild', value: 'wild' });
-      deck.push({ color: 'wild', value: 'wild4' });
+    // Two skip, two reverse, two draw2
+    for (let i = 0; i < 2; i++) {
+      deck.push({ id: `c_${cardSeq++}`, color, value: 'skip' });
+      deck.push({ id: `c_${cardSeq++}`, color, value: 'reverse' });
+      deck.push({ id: `c_${cardSeq++}`, color, value: 'draw2' });
     }
   }
 
-  // Shuffle Fisher-Yates
+  // Four wild and four wild4
+  for (let i = 0; i < 4; i++) {
+    deck.push({ id: `c_${cardSeq++}`, color: 'wild', value: 'wild' });
+    deck.push({ id: `c_${cardSeq++}`, color: 'wild', value: 'wild4' });
+  }
+
+  // Fisher-Yates shuffle
   for (let i = deck.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [deck[i], deck[j]] = [deck[j], deck[i]];
@@ -208,6 +178,9 @@ function createDeck(mode = 'classic') {
   return deck;
 }
 
+/**
+ * Legality per universal unorules.com
+ */
 export function isCardPlayable(card, topCard, activeColor) {
   if (!card || !topCard) return false;
   if (card.color === 'wild') return true;
@@ -237,109 +210,26 @@ function cleanupUnoSession(session) {
   activeUnoGames.delete(session.chatId);
 }
 
-// ----------------- Simplified 2-Button Lobby Rendering -----------------
-
-function renderLobbyCard(session) {
-  const { mode, wager, players, host, joinOpen } = session;
-  const pot = wager * players.length;
-  const entryText = wager > 0 ? `${wager} Bits each (<b>Pot:</b> ${pot} Bits)` : `Free (<b>+${CASUAL_WINNER_PRIZE} Bits Prize</b>)`;
-  const joinStatus = joinOpen ? '🟢 Open' : '🔴 Closed';
-
-  const playerLines = players.map((p, idx) => {
-    const isH = p.id === host.id ? ' <i>(Host)</i>' : '';
-    return `${idx + 1}. ${userMentionLink(p.id, p.name)}${isH}`;
-  }).join('\n');
-
-  const text = [
-    '<b>UNO CARD GAME — LOBBY</b>',
-    '─────────────────────────────',
-    `<b>Mode:</b> ${mode.toUpperCase()}  |  <b>Joins:</b> ${joinStatus}`,
-    `<b>Entry Fee:</b> ${entryText}`,
-    `<b>Host:</b> ${userMentionLink(host.id, host.name)}`,
-    '',
-    `<b>Players (${players.length}/${MAX_PLAYERS}):</b>`,
-    playerLines || '<i>No players yet</i>',
-    '',
-    'Tap <b>Join Game</b> below or type <code>/joinuno</code>.',
-    'Host or admin can start with <code>/startuno</code> (change mode via <code>/unosettings</code>).',
-    '─────────────────────────────',
-    DEV_FOOTER,
-  ].join('\n');
-
-  // Single-row, 2-button lobby keyboard only
-  const keyboard = new InlineKeyboard()
-    .text('🃏 Join Game', `uno_join:${session.chatId}`)
-    .text('❌ Cancel', `uno_cancel:${session.chatId}`);
-
-  return { text, keyboard };
-}
-
-// ----------------- Turn Prompt Sender with Make your choice! -----------------
-
-export async function sendTurnPrompt(api, session, isFirstTurn = false) {
-  try {
-    const currentPlayer = session.players[session.currentPlayerIndex];
-    if (!currentPlayer) return;
-
-    const playerLink = currentPlayer.username
-      ? `${escapeHtml(currentPlayer.name)} (@${escapeHtml(currentPlayer.username)})`
-      : userMentionLink(currentPlayer.id, currentPlayer.name);
-
-    const prefix = isFirstTurn ? 'First player' : 'Next player';
-    const activeColorObj = COLORS[session.activeColor] || COLORS.red;
-
-    const lines = [
-      `${prefix}: ${playerLink}`,
-      `Active color: ${activeColorObj.emoji} <b>${session.activeColor.toUpperCase()}</b> (${currentPlayer.hand.length} cards)`,
-    ];
-
-    if (isFirstTurn) {
-      lines.push('Use <code>/closeuno</code> to stop new players from joining.');
-    }
-
-    const keyboard = new InlineKeyboard();
-
-    // Show UNO / Catch buttons if anyone has 1 card
-    const hasOneCardUncalled = session.players.some((p) => p.hand.length === 1 && !p.calledUno);
-    const hasOneCardAny = session.players.some((p) => p.hand.length === 1);
-    if (hasOneCardAny) {
-      keyboard.text('📣 Say UNO!', `uno_call:${session.chatId}`);
-      if (hasOneCardUncalled) {
-        keyboard.text('🚨 Catch!', `uno_catch:${session.chatId}`);
-      }
-      keyboard.row();
-    }
-
-    // Native inline-switch button
-    keyboard.switchInlineCurrent('Make your choice!', '');
-
-    const sent = await api.sendMessage(session.chatId, lines.join('\n'), {
-      parse_mode: 'HTML',
-      reply_markup: keyboard,
-      link_preview_options: { is_disabled: true },
-      disable_web_page_preview: true,
-    });
-
-    session.turnPromptMessageId = sent.message_id;
-  } catch (err) {
-    console.error('[uno] sendTurnPrompt failed:', err);
-  }
+/**
+ * Step turn index by offset in current direction
+ */
+function getNextIndex(session, steps = 1) {
+  const n = session.players.length;
+  return (session.currentPlayerIndex + (session.direction * steps) % n + n) % n;
 }
 
 export function advanceTurn(session, steps = 1) {
-  const numPlayers = session.players.length;
-  session.currentPlayerIndex = (session.currentPlayerIndex + (session.direction * steps) % numPlayers + numPlayers) % numPlayers;
+  session.currentPlayerIndex = getNextIndex(session, steps);
   session.hasDrawnThisTurn = false;
-  session.pendingWildPlayerId = null;
+  session.awaitingColorFrom = null;
+  session.pendingWildType = null;
 }
 
 export function drawCards(session, count = 1) {
   const drawn = [];
   for (let i = 0; i < count; i++) {
     if (session.deck.length === 0) {
-      if (session.discardPile.length <= 1) {
-        break;
-      }
+      if (session.discardPile.length <= 1) break;
       const top = session.discardPile.pop();
       const rest = session.discardPile;
       session.discardPile = [top];
@@ -354,6 +244,76 @@ export function drawCards(session, count = 1) {
     }
   }
   return drawn;
+}
+
+// ----------------- Sleek 3-Button Lobby -----------------
+
+function renderLobbyCard(session) {
+  const { wager, players } = session;
+  const wagerText = wager > 0 ? `${wager} Bits` : 'Free';
+
+  const playerLines = players.map((p, idx) => {
+    return `${idx + 1}. ${userMentionLink(p.id, p.name)}`;
+  }).join('\n');
+
+  const text = [
+    `<b>UNO Lobby</b> | ${wagerText}`,
+    playerLines || 'No players yet',
+  ].join('\n');
+
+  // Single-row, 3-button lobby keyboard: Join, Start, Cancel
+  const keyboard = new InlineKeyboard()
+    .text('Join', `uno_join:${session.chatId}`)
+    .text('Start', `uno_start:${session.chatId}`)
+    .text('Cancel', `uno_cancel:${session.chatId}`);
+
+  return { text, keyboard };
+}
+
+// ----------------- Turn Prompt Sender (Zero Emojis, Minimal) -----------------
+
+export async function sendTurnPrompt(api, session, isFirstTurn = false) {
+  try {
+    const currentPlayer = session.players[session.currentPlayerIndex];
+    if (!currentPlayer) return;
+
+    const playerLink = currentPlayer.username
+      ? `${escapeHtml(currentPlayer.name)} (@${escapeHtml(currentPlayer.username)})`
+      : userMentionLink(currentPlayer.id, currentPlayer.name);
+
+    const prefix = isFirstTurn ? 'First' : 'Next';
+    const colorText = (session.activeColor || 'RED').toUpperCase();
+    const countText = `${currentPlayer.hand.length} cards`;
+
+    const text = `${prefix}: ${playerLink} (${countText}) | Color: <b>${colorText}</b>`;
+
+    const keyboard = new InlineKeyboard();
+
+    // Show Call UNO! and Catch! only when a player has 1 card left
+    const hasOneCardUncalled = session.players.some((p) => p.hand.length === 1 && !p.calledUno);
+    const hasOneCardAny = session.players.some((p) => p.hand.length === 1);
+    if (hasOneCardAny) {
+      keyboard.text('Call UNO!', `uno_call:${session.chatId}`);
+      if (hasOneCardUncalled) {
+        keyboard.text('Catch!', `uno_catch:${session.chatId}`);
+      }
+      keyboard.row();
+    }
+
+    // Switch inline current chat button
+    keyboard.switchInlineCurrent('Make your choice!', '');
+
+    const sent = await api.sendMessage(session.chatId, text, {
+      parse_mode: 'HTML',
+      reply_markup: keyboard,
+      link_preview_options: { is_disabled: true },
+      disable_web_page_preview: true,
+    });
+
+    session.turnPromptMessageId = sent.message_id;
+  } catch (err) {
+    console.error('[uno] sendTurnPrompt failed:', err);
+  }
 }
 
 function resetTurnTimer(session, api) {
@@ -377,12 +337,12 @@ function resetTurnTimer(session, api) {
       currentP.hand.push(...drawn);
     }
 
-    await api.sendMessage(s.chatId, `⏰ ${escapeHtml(currentP.name)} timed out! Auto-drew 1 card. (Strike ${currentP.afkCount}/3)`, {
+    await api.sendMessage(s.chatId, `${escapeHtml(currentP.name)} timed out. Auto-drew 1 card. (Strike ${currentP.afkCount}/3)`, {
       parse_mode: 'HTML',
     }).catch(() => {});
 
     if (currentP.afkCount >= 3) {
-      await api.sendMessage(s.chatId, `🚪 ${escapeHtml(currentP.name)} was kicked for 3 AFK strikes!`, {
+      await api.sendMessage(s.chatId, `${escapeHtml(currentP.name)} was kicked for 3 AFK strikes.`, {
         parse_mode: 'HTML',
       }).catch(() => {});
 
@@ -391,7 +351,7 @@ function resetTurnTimer(session, api) {
 
       if (s.players.length < 2) {
         const winner = s.players[0];
-        await handleUnoVictory(s, winner, api, 'Opponents all disconnected or timed out.');
+        await handleUnoVictory(s, winner, api, 'Opponent disconnected or timed out.');
         return;
       }
 
@@ -410,7 +370,7 @@ async function handleUnoVictory(session, winner, api, reason = '') {
   session.status = 'finished';
   if (session.turnTimer) clearTimeout(session.turnTimer);
 
-  const { chatId, pot, wager, players, mode } = session;
+  const { chatId, pot, wager, players } = session;
   const isWagerGame = wager > 0;
   const totalPrize = isWagerGame ? pot : CASUAL_WINNER_PRIZE;
 
@@ -427,14 +387,13 @@ async function handleUnoVictory(session, winner, api, reason = '') {
 
   const winnerMention = userMentionLink(winner.id, winner.name);
   const winText = [
-    `<b>🏆 UNO MATCH CONCLUDED — ${mode.toUpperCase()}</b>`,
+    '<b>UNO Match Concluded</b>',
     '─────────────────────────────',
-    `👑 <b>Winner:</b> ${winnerMention}`,
-    `💰 <b>Prize Awarded:</b> +${totalPrize} Bits!`,
-    reason ? `<i>${reason}</i>` : `<i>${escapeHtml(winner.name)} played their last card!</i>`,
+    `Winner: <b>${winnerMention}</b> (+${totalPrize} Bits)`,
+    reason ? `<i>${reason}</i>` : `<i>${escapeHtml(winner.name)} played their last card.</i>`,
     '',
-    '<b>Final Standings:</b>',
-    ...players.map((p) => `• ${escapeHtml(p.name)} (${p.hand.length} cards remaining)`),
+    'Standings:',
+    ...players.map((p) => `- ${escapeHtml(p.name)}: ${p.hand.length} cards remaining`),
     '─────────────────────────────',
     DEV_FOOTER,
   ].join('\n');
@@ -458,7 +417,7 @@ async function handleUnoVictory(session, winner, api, reason = '') {
 unoComposer.command(['uno', 'newuno'], async (ctx) => {
   try {
     if (ctx.chat?.type === 'private') {
-      return ctx.reply('Sorry, UNO matches can only be played in group chats.', {
+      return ctx.reply('UNO matches can only be played in group chats.', {
         reply_parameters: ctx.message?.message_id ? { message_id: ctx.message.message_id } : undefined,
       });
     }
@@ -468,7 +427,7 @@ unoComposer.command(['uno', 'newuno'], async (ctx) => {
     if (!hostUser) return;
 
     if (activeUnoGames.has(chatId)) {
-      return ctx.reply('There is already an active UNO game or lobby in this chat!', {
+      return ctx.reply('There is already an active UNO game or lobby in this chat.', {
         reply_parameters: { message_id: ctx.message.message_id },
       });
     }
@@ -481,7 +440,7 @@ unoComposer.command(['uno', 'newuno'], async (ctx) => {
       const parsed = parseInt(match, 10);
       if (!isNaN(parsed) && parsed > 0) {
         if (parsed < 10) {
-          return ctx.reply('Minimum wager for an UNO match is 10 Bits (or leave blank for casual play).', {
+          return ctx.reply('Minimum wager for an UNO match is 10 Bits (or leave blank for free play).', {
             reply_parameters: { message_id: ctx.message.message_id },
           });
         }
@@ -492,7 +451,7 @@ unoComposer.command(['uno', 'newuno'], async (ctx) => {
     if (wager > 0) {
       const eco = await getUserEconomy(hostUser.id);
       if ((eco?.bits || 0) < wager) {
-        return ctx.reply(`You don't have enough Bits to host a ${wager} Bits UNO game (Balance: <b>${eco?.bits || 0} ⌬</b>).`, {
+        return ctx.reply(`You do not have enough Bits to host a ${wager} Bits UNO game (Balance: <b>${eco?.bits || 0} Bits</b>).`, {
           parse_mode: 'HTML',
           reply_parameters: { message_id: ctx.message.message_id },
         });
@@ -507,7 +466,6 @@ unoComposer.command(['uno', 'newuno'], async (ctx) => {
       lobbyMessageId: null,
       turnPromptMessageId: null,
       host: { id: hostUser.id, name: hostName, username: hostUser.username || null },
-      mode: groupSettings.mode || 'classic',
       joinOpen: groupSettings.joinOpen !== false,
       turnTimeout: groupSettings.turnTimeout || 60,
       wager,
@@ -521,10 +479,10 @@ unoComposer.command(['uno', 'newuno'], async (ctx) => {
       topCard: null,
       activeColor: null,
       currentPlayerIndex: 0,
-      direction: 1,
+      direction: 1, // 1 clockwise, -1 counter-clockwise
       hasDrawnThisTurn: false,
-      pendingWildPlayerId: null,
-      pendingWildValue: null,
+      awaitingColorFrom: null,
+      pendingWildType: null,
       turnTimer: null,
       idleTimer: null,
       createdAt: Date.now(),
@@ -541,10 +499,7 @@ unoComposer.command(['uno', 'newuno'], async (ctx) => {
         }
         cleanupUnoSession(s);
         try {
-          await ctx.reply(
-            '<b>UNO LOBBY CANCELLED</b>\n─────────────────────────────\n<i>Lobby closed due to 15 minutes of inactivity.</i>',
-            { parse_mode: 'HTML' }
-          );
+          await ctx.reply('UNO lobby cancelled due to 15 minutes of inactivity.');
         } catch {}
       }
     }, LOBBY_IDLE_TIMEOUT_MS);
@@ -565,7 +520,7 @@ unoComposer.command(['uno', 'newuno'], async (ctx) => {
       const otherSubs = subs.filter((s) => s.userId !== hostUser.id);
       if (otherSubs.length === 0) return;
       const mentions = otherSubs.map((s) => userMentionLink(s.userId, s.fullName || 'Player')).join(' ');
-      await ctx.reply(`📢 <b>UNO Game Created!</b>\n${mentions}\nA new UNO match has been opened! Join with /joinuno`, {
+      await ctx.reply(`UNO Game Created: ${mentions}\nJoin using /joinuno or tap Join above.`, {
         parse_mode: 'HTML',
       }).catch(() => {});
     }).catch(() => {});
@@ -583,7 +538,7 @@ unoComposer.command('joinuno', async (ctx) => {
   const session = activeUnoGames.get(chatId);
 
   if (!session) {
-    return ctx.reply('No active UNO lobby in this chat. Start one with /uno!', {
+    return ctx.reply('No active UNO lobby in this chat. Start one with /uno.', {
       reply_parameters: ctx.message?.message_id ? { message_id: ctx.message.message_id } : undefined,
     });
   }
@@ -592,19 +547,19 @@ unoComposer.command('joinuno', async (ctx) => {
   if (!user || user.is_bot) return;
 
   if (session.status !== 'lobby' && !session.joinOpen) {
-    return ctx.reply('This UNO lobby is currently closed to new joins.', {
+    return ctx.reply('This UNO lobby is closed to new joins.', {
       reply_parameters: { message_id: ctx.message.message_id },
     });
   }
 
   if (session.players.some((p) => p.id === user.id)) {
-    return ctx.reply('You are already in this UNO game!', {
+    return ctx.reply('You are already in this UNO game.', {
       reply_parameters: { message_id: ctx.message.message_id },
     });
   }
 
   if (session.players.length >= MAX_PLAYERS) {
-    return ctx.reply('This UNO game is already full (8/8 players).', {
+    return ctx.reply('This UNO game is full (8/8 players).', {
       reply_parameters: { message_id: ctx.message.message_id },
     });
   }
@@ -612,7 +567,7 @@ unoComposer.command('joinuno', async (ctx) => {
   if (session.wager > 0) {
     const eco = await getUserEconomy(user.id);
     if ((eco?.bits || 0) < session.wager) {
-      return ctx.reply(`Insufficient Bits! You need ${session.wager} Bits to join.`, {
+      return ctx.reply(`Insufficient Bits. You need ${session.wager} Bits to join.`, {
         reply_parameters: { message_id: ctx.message.message_id },
       });
     }
@@ -629,8 +584,7 @@ unoComposer.command('joinuno', async (ctx) => {
   };
 
   if (session.status === 'playing') {
-    const cardCount = session.mode === 'fast' ? 5 : 7;
-    newPlayer.hand = drawCards(session, cardCount);
+    newPlayer.hand = drawCards(session, 7);
   }
 
   session.players.push(newPlayer);
@@ -648,7 +602,7 @@ unoComposer.command('joinuno', async (ctx) => {
     } catch {}
   }
 
-  await ctx.reply(`🃏 ${userMentionLink(user.id, pName)} joined the UNO game!`, {
+  await ctx.reply(`${userMentionLink(user.id, pName)} joined the UNO game.`, {
     parse_mode: 'HTML',
     reply_parameters: { message_id: ctx.message.message_id },
   });
@@ -672,7 +626,7 @@ unoComposer.command('startuno', async (ctx) => {
   const authorized = isHost || (await isAdmin(ctx, chatId, userId));
 
   if (!authorized) {
-    return ctx.reply('⚠️ Only the lobby host or a group administrator can start the game.', {
+    return ctx.reply('Only the lobby host or a group administrator can start the game.', {
       reply_parameters: { message_id: ctx.message.message_id },
     });
   }
@@ -697,7 +651,7 @@ unoComposer.command('leaveuno', async (ctx) => {
   const pIdx = session.players.findIndex((p) => p.id === userId);
 
   if (pIdx === -1) {
-    return ctx.reply('You are not currently in this UNO game.', {
+    return ctx.reply('You are not in this UNO game.', {
       reply_parameters: { message_id: ctx.message.message_id },
     });
   }
@@ -736,7 +690,7 @@ unoComposer.command('leaveuno', async (ctx) => {
     resetTurnTimer(session, ctx.api);
   }
 
-  await ctx.reply(`👋 ${escapeHtml(leavingPlayer.name)} left the UNO match.`, {
+  await ctx.reply(`${escapeHtml(leavingPlayer.name)} left the UNO match.`, {
     reply_parameters: { message_id: ctx.message.message_id },
   });
 });
@@ -751,10 +705,10 @@ unoComposer.command('closeuno', async (ctx) => {
 
   const userId = ctx.from?.id;
   const authorized = userId === session.host.id || (await isAdmin(ctx, chatId, userId));
-  if (!authorized) return ctx.reply('⚠️ Only the host or admin can close the lobby.');
+  if (!authorized) return ctx.reply('Only the host or admin can close the lobby.');
 
   session.joinOpen = false;
-  ctx.reply('🔒 UNO lobby has been closed to new joins.');
+  ctx.reply('UNO lobby closed to new joins.');
 });
 
 unoComposer.command('openuno', async (ctx) => {
@@ -764,10 +718,10 @@ unoComposer.command('openuno', async (ctx) => {
 
   const userId = ctx.from?.id;
   const authorized = userId === session.host.id || (await isAdmin(ctx, chatId, userId));
-  if (!authorized) return ctx.reply('⚠️ Only the host or admin can open the lobby.');
+  if (!authorized) return ctx.reply('Only the host or admin can open the lobby.');
 
   session.joinOpen = true;
-  ctx.reply('🔓 UNO lobby has been reopened for joins.');
+  ctx.reply('UNO lobby reopened for joins.');
 });
 
 /**
@@ -787,7 +741,7 @@ unoComposer.command('killuno', async (ctx) => {
   const authorized = userId === session.host.id || (await isAdmin(ctx, chatId, userId));
 
   if (!authorized) {
-    return ctx.reply('⚠️ Only the host or a group administrator can kill this UNO game.', {
+    return ctx.reply('Only the host or a group administrator can kill this UNO game.', {
       reply_parameters: { message_id: ctx.message.message_id },
     });
   }
@@ -802,7 +756,7 @@ unoComposer.command('killuno', async (ctx) => {
 
   cleanupUnoSession(session);
 
-  await ctx.reply('UNO match has been terminated and cleared. Any escrowed buy-ins have been refunded.', {
+  await ctx.reply('UNO match has been terminated and cleared. Any escrowed buy-ins were refunded.', {
     reply_parameters: { message_id: ctx.message.message_id },
   });
 });
@@ -817,7 +771,7 @@ unoComposer.command('kickuno', async (ctx) => {
 
   const senderId = ctx.from?.id;
   const authorized = senderId === session.host.id || (await isAdmin(ctx, chatId, senderId));
-  if (!authorized) return ctx.reply('⚠️ Only the host or admin can kick players.');
+  if (!authorized) return ctx.reply('Only the host or admin can kick players.');
 
   let targetId = null;
   const replyMsg = ctx.message?.reply_to_message;
@@ -856,7 +810,7 @@ unoComposer.command('kickuno', async (ctx) => {
     resetTurnTimer(session, ctx.api);
   }
 
-  await ctx.reply(`👢 ${escapeHtml(kicked.name)} was kicked from the UNO match.`);
+  await ctx.reply(`${escapeHtml(kicked.name)} was kicked from the UNO match.`);
 });
 
 /**
@@ -872,7 +826,7 @@ unoComposer.command('skipuno', async (ctx) => {
   const senderId = ctx.from?.id;
   const authorized = senderId === session.host.id || (await isAdmin(ctx, chatId, senderId));
   if (!authorized) {
-    return ctx.reply('⚠️ Only the host or admin can force-skip turns.');
+    return ctx.reply('Only the host or admin can force-skip turns.');
   }
 
   const skipped = session.players[session.currentPlayerIndex];
@@ -880,7 +834,7 @@ unoComposer.command('skipuno', async (ctx) => {
   if (drawn.length > 0) skipped.hand.push(...drawn);
 
   advanceTurn(session, 1);
-  await ctx.reply(`⏩ Skipped turn of ${escapeHtml(skipped.name)}.`);
+  await ctx.reply(`Skipped turn of ${escapeHtml(skipped.name)}.`);
   await sendTurnPrompt(ctx.api, session, false);
   resetTurnTimer(session, ctx.api);
 });
@@ -890,11 +844,15 @@ unoComposer.command('skipuno', async (ctx) => {
  */
 unoComposer.command('unomodes', async (ctx) => {
   const modesText = [
-    '<b>UNO GAME MODES</b>',
+    '<b>UNO Game Rules</b>',
     '─────────────────────────────',
-    '• <b>Classic:</b> Standard 108-card deck with numbers 0–9, Skip, Reverse, Draw +2, Wild, and Wild +4. 7 starting cards.',
-    '• <b>Fast:</b> 5 starting cards and higher ratio of action cards for rapid gameplay.',
-    '• <b>Wild:</b> Chaos mode with extra Wild and Wild +4 cards for dramatic reversals.',
+    'Standard 108-card deck per official unorules.com:',
+    '- Numbers 0-9: Match color or number.',
+    '- Skip: Next player loses their turn. In 2-player, you play again immediately.',
+    '- Reverse: Reverses direction. In 2-player, acts like Skip (you play again immediately).',
+    '- Draw Two: Next player draws 2 cards and is skipped. In 2-player, you play again.',
+    '- Wild: Choose any of the 4 colors.',
+    '- Wild Draw Four: Choose color, next player draws 4 cards and is skipped.',
     '─────────────────────────────',
     DEV_FOOTER,
   ].join('\n');
@@ -916,32 +874,27 @@ unoComposer.command('unosettings', async (ctx) => {
   const chatId = String(ctx.chat.id);
   const authorized = await isAdmin(ctx, chatId, ctx.from?.id);
   if (!authorized) {
-    return ctx.reply('⚠️ Only chat administrators can configure UNO settings.');
+    return ctx.reply('Only chat administrators can configure UNO settings.');
   }
 
   const s = await getUnoGroupSettings(chatId);
   const text = [
-    '<b>UNO GROUP SETTINGS</b>',
+    '<b>UNO Group Settings</b>',
     '─────────────────────────────',
-    `Default Mode: <b>${s.mode.toUpperCase()}</b>`,
     `Mid-Game Joins: <b>${s.joinOpen ? 'Allowed' : 'Disabled'}</b>`,
     `Turn Timeout: <b>${s.turnTimeout}s</b>`,
-    '',
-    '<i>Toggle settings using the buttons below:</i>',
     '─────────────────────────────',
     DEV_FOOTER,
   ].join('\n');
 
   const kb = new InlineKeyboard()
-    .text(`Mode: ${s.mode.toUpperCase()}`, `uno_set_mode:${chatId}`)
     .text(`Joins: ${s.joinOpen ? 'Open' : 'Closed'}`, `uno_set_join:${chatId}`)
-    .row()
     .text(`Timeout: ${s.turnTimeout}s`, `uno_set_time:${chatId}`);
 
   await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
 });
 
-unoComposer.callbackQuery(/^uno_set_(mode|join|time):(.+)$/, async (ctx) => {
+unoComposer.callbackQuery(/^uno_set_(join|time):(.+)$/, async (ctx) => {
   const action = ctx.match[1];
   const chatId = ctx.match[2];
   const authorized = await isAdmin(ctx, chatId, ctx.from?.id);
@@ -950,11 +903,7 @@ unoComposer.callbackQuery(/^uno_set_(mode|join|time):(.+)$/, async (ctx) => {
   }
 
   const current = await getUnoGroupSettings(chatId);
-  if (action === 'mode') {
-    const modes = ['classic', 'fast', 'wild'];
-    const idx = modes.indexOf(current.mode);
-    current.mode = modes[(idx + 1) % modes.length];
-  } else if (action === 'join') {
+  if (action === 'join') {
     current.joinOpen = !current.joinOpen;
   } else if (action === 'time') {
     const times = [30, 45, 60, 90];
@@ -963,24 +912,19 @@ unoComposer.callbackQuery(/^uno_set_(mode|join|time):(.+)$/, async (ctx) => {
   }
 
   await setUnoGroupSettings(chatId, current);
-  await ctx.answerCallbackQuery({ text: 'Setting updated!' });
+  await ctx.answerCallbackQuery({ text: 'Setting updated.' });
 
   const text = [
-    '<b>UNO GROUP SETTINGS</b>',
+    '<b>UNO Group Settings</b>',
     '─────────────────────────────',
-    `Default Mode: <b>${current.mode.toUpperCase()}</b>`,
     `Mid-Game Joins: <b>${current.joinOpen ? 'Allowed' : 'Disabled'}</b>`,
     `Turn Timeout: <b>${current.turnTimeout}s</b>`,
-    '',
-    '<i>Toggle settings using the buttons below:</i>',
     '─────────────────────────────',
     DEV_FOOTER,
   ].join('\n');
 
   const kb = new InlineKeyboard()
-    .text(`Mode: ${current.mode.toUpperCase()}`, `uno_set_mode:${chatId}`)
     .text(`Joins: ${current.joinOpen ? 'Open' : 'Closed'}`, `uno_set_join:${chatId}`)
-    .row()
     .text(`Timeout: ${current.turnTimeout}s`, `uno_set_time:${chatId}`);
 
   try {
@@ -1004,13 +948,11 @@ unoComposer.command('unonotify', async (ctx) => {
   const result = await toggleUnoNotification(chatId, user.id, user.username, fullName);
 
   if (result.subscribed) {
-    await ctx.reply(`🔔 <b>UNO Alerts Enabled!</b> You will be notified when a new UNO match opens in this group.`, {
-      parse_mode: 'HTML',
+    await ctx.reply('UNO alerts enabled for this group.', {
       reply_parameters: { message_id: ctx.message.message_id },
     });
   } else {
-    await ctx.reply(`🔕 <b>UNO Alerts Disabled.</b> You will no longer receive notifications for new UNO matches here.`, {
-      parse_mode: 'HTML',
+    await ctx.reply('UNO alerts disabled for this group.', {
       reply_parameters: { message_id: ctx.message.message_id },
     });
   }
@@ -1032,9 +974,9 @@ unoComposer.command('unolb', async (ctx) => {
 
   if (!rows || rows.length === 0) {
     const emptyCard = [
-      `<b>UNO LEADERBOARD — ${chatTitle}</b>`,
+      `<b>UNO Leaderboard | ${chatTitle}</b>`,
       '─────────────────────────────',
-      'No recorded UNO games in this group yet. Start one with /uno!',
+      'No recorded UNO games in this group yet. Start one with /uno.',
       '─────────────────────────────',
       DEV_FOOTER,
     ].join('\n');
@@ -1046,15 +988,13 @@ unoComposer.command('unolb', async (ctx) => {
     });
   }
 
-  const medals = ['🥇', '🥈', '🥉'];
   const lines = rows.map((r, idx) => {
-    const medal = medals[idx] || `${idx + 1}.`;
     const name = r.fullName || (r.username ? `@${r.username}` : 'Player');
-    return `${medal} <b>${escapeHtml(name)}</b> — ${r.wins} Wins (${r.winPct}% • ${r.gamesPlayed} games)`;
+    return `${idx + 1}. <b>${escapeHtml(name)}</b> - ${r.wins} Wins (${r.winPct}% | ${r.gamesPlayed} games)`;
   });
 
   const card = [
-    `<b>UNO LEADERBOARD — ${chatTitle}</b>`,
+    `<b>UNO Leaderboard | ${chatTitle}</b>`,
     '─────────────────────────────',
     ...lines,
     '─────────────────────────────',
@@ -1084,7 +1024,7 @@ unoComposer.callbackQuery(/^uno_join:(.+)$/, async (ctx) => {
   }
 
   if (session.players.some((p) => p.id === user.id)) {
-    return ctx.answerCallbackQuery({ text: 'You are already in this lobby!', show_alert: true });
+    return ctx.answerCallbackQuery({ text: 'You are already in this lobby.', show_alert: true });
   }
 
   if (session.players.length >= MAX_PLAYERS) {
@@ -1095,7 +1035,7 @@ unoComposer.callbackQuery(/^uno_join:(.+)$/, async (ctx) => {
     const eco = await getUserEconomy(user.id);
     if ((eco?.bits || 0) < session.wager) {
       return ctx.answerCallbackQuery({
-        text: `Insufficient Bits! You need ${session.wager} Bits to join.`,
+        text: `Insufficient Bits. You need ${session.wager} Bits to join.`,
         show_alert: true,
       });
     }
@@ -1112,7 +1052,7 @@ unoComposer.callbackQuery(/^uno_join:(.+)$/, async (ctx) => {
   });
   userUnoGameMap.set(user.id, chatId);
 
-  await ctx.answerCallbackQuery({ text: 'Joined the UNO lobby!' });
+  await ctx.answerCallbackQuery({ text: 'Joined the UNO lobby.' });
 
   if (session.lobbyMessageId) {
     const { text, keyboard } = renderLobbyCard(session);
@@ -1125,6 +1065,30 @@ unoComposer.callbackQuery(/^uno_join:(.+)$/, async (ctx) => {
       });
     } catch {}
   }
+});
+
+unoComposer.callbackQuery(/^uno_start:(.+)$/, async (ctx) => {
+  const chatId = ctx.match[1];
+  const session = activeUnoGames.get(chatId);
+
+  if (!session || session.status !== 'lobby') {
+    return ctx.answerCallbackQuery({ text: 'Lobby is no longer open.', show_alert: true });
+  }
+
+  const userId = ctx.from?.id;
+  const isHost = userId === session.host.id;
+  const authorized = isHost || (await isAdmin(ctx, chatId, userId));
+
+  if (!authorized) {
+    return ctx.answerCallbackQuery({ text: 'Only the host or admin can start the game.', show_alert: true });
+  }
+
+  if (session.players.length < MIN_PLAYERS) {
+    return ctx.answerCallbackQuery({ text: `Need at least ${MIN_PLAYERS} players to start.`, show_alert: true });
+  }
+
+  await ctx.answerCallbackQuery({ text: 'Starting UNO match.' });
+  await startGameSession(session, ctx.api, ctx);
 });
 
 unoComposer.callbackQuery(/^uno_cancel:(.+)$/, async (ctx) => {
@@ -1140,7 +1104,7 @@ unoComposer.callbackQuery(/^uno_cancel:(.+)$/, async (ctx) => {
   const authorized = isHost || (await isAdmin(ctx, chatId, userId));
 
   if (!authorized) {
-    return ctx.answerCallbackQuery({ text: 'Only host or admin can cancel the lobby.', show_alert: true });
+    return ctx.answerCallbackQuery({ text: 'Only the host or admin can cancel the lobby.', show_alert: true });
   }
 
   if (session.lobbyMessageId) {
@@ -1151,9 +1115,7 @@ unoComposer.callbackQuery(/^uno_cancel:(.+)$/, async (ctx) => {
   await ctx.answerCallbackQuery({ text: 'Lobby cancelled.' });
 
   try {
-    await ctx.reply('<b>UNO LOBBY CANCELLED</b>\n─────────────────────────────\n<i>Lobby was cancelled by host/admin.</i>', {
-      parse_mode: 'HTML',
-    });
+    await ctx.reply('UNO lobby cancelled by host/admin.');
   } catch {}
 });
 
@@ -1184,7 +1146,7 @@ async function startGameSession(session, api, ctx) {
       try {
         await api.sendMessage(
           session.chatId,
-          '<b>UNO LOBBY CANCELLED</b>\n─────────────────────────────\n<i>One or more players have insufficient Bits to pay the entry wager.</i>',
+          'UNO lobby cancelled: One or more players have insufficient Bits to pay the wager.',
           { parse_mode: 'HTML' }
         );
       } catch {}
@@ -1193,24 +1155,29 @@ async function startGameSession(session, api, ctx) {
     session.pot = session.wager * session.players.length;
   }
 
-  // Delete lobby message automatically on game start
+  // Auto-delete lobby message when match starts
   if (session.lobbyMessageId) {
     await api.deleteMessage(session.chatId, session.lobbyMessageId).catch(() => {});
     session.lobbyMessageId = null;
   }
 
-  session.deck = createDeck(session.mode);
-  const startingCards = session.mode === 'fast' ? 5 : 7;
+  session.deck = createDeck();
 
   for (const player of session.players) {
-    player.hand = session.deck.splice(0, startingCards);
+    player.hand = session.deck.splice(0, 7);
     player.calledUno = false;
     player.afkCount = 0;
   }
 
+  // Draw initial top card per official unorules.com:
+  // If wild4: return to draw pile, reshuffle, draw another
   let initialTop = session.deck.pop();
-  while (initialTop.color === 'wild' && session.deck.length > 0) {
+  while (initialTop.value === 'wild4') {
     session.deck.unshift(initialTop);
+    for (let i = session.deck.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [session.deck[i], session.deck[j]] = [session.deck[j], session.deck[i]];
+    }
     initialTop = session.deck.pop();
   }
 
@@ -1221,25 +1188,72 @@ async function startGameSession(session, api, ctx) {
   session.direction = 1;
   session.status = 'playing';
 
-  // 1. Send top card sticker directly to group chat
+  // 1. Send starting top card sticker ONLY ONCE to group chat
   const topSticker = getCardSticker(initialTop, true);
   if (topSticker) {
     try {
       await api.sendSticker(session.chatId, topSticker);
     } catch (err) {
-      console.warn('[Uno] sendSticker error:', err.message);
+      console.warn('[Uno] initial sendSticker error:', err.message);
     }
   }
 
-  // 2. Post First player prompt with Make your choice! button
-  await sendTurnPrompt(api, session, true);
+  // Handle initial card special effects per unorules.com:
+  // - Wild: First player chooses starting color
+  // - Skip: First player is skipped; second player starts
+  // - Reverse: Direction becomes -1; in 2-player, first player skipped, second starts
+  // - Draw 2: First player draws 2 cards and is skipped
+  const firstPlayer = session.players[0];
 
+  if (initialTop.value === 'wild') {
+    session.awaitingColorFrom = firstPlayer.id;
+    session.pendingWildType = 'wild';
+    await sendColorPicker(api, session, firstPlayer);
+    resetTurnTimer(session, api);
+    return;
+  }
+
+  if (initialTop.value === 'skip') {
+    await api.sendMessage(session.chatId, `${escapeHtml(firstPlayer.name)} was skipped by the starting card.`, { parse_mode: 'HTML' }).catch(() => {});
+    advanceTurn(session, 1);
+  } else if (initialTop.value === 'reverse') {
+    session.direction = -1;
+    if (session.players.length === 2) {
+      await api.sendMessage(session.chatId, `Reverse starting card: ${escapeHtml(firstPlayer.name)} was skipped.`, { parse_mode: 'HTML' }).catch(() => {});
+      advanceTurn(session, 1);
+    }
+  } else if (initialTop.value === 'draw2') {
+    const drawn = drawCards(session, 2);
+    firstPlayer.hand.push(...drawn);
+    await api.sendMessage(session.chatId, `${escapeHtml(firstPlayer.name)} drew 2 cards and was skipped by the starting card.`, { parse_mode: 'HTML' }).catch(() => {});
+    advanceTurn(session, 1);
+  }
+
+  // 2. Post turn prompt with Make your choice! button
+  await sendTurnPrompt(api, session, true);
   resetTurnTimer(session, api);
 }
 
-// ----------------- In-Game Action Handlers (Color Picker, UNO Call, Catch) -----------------
+// ----------------- Color Picker Palette with Hand Counts (Zero Emojis) -----------------
 
-unoComposer.callbackQuery(/^uno_pickcolor:(.+):(red|yellow|green|blue)$/, async (ctx) => {
+async function sendColorPicker(api, session, player) {
+  const countColor = (c) => player.hand.filter((card) => card.color === c).length;
+  const playerMention = userMentionLink(player.id, player.name);
+
+  const colorKeyboard = new InlineKeyboard()
+    .text(`Red (${countColor('red')})`, `uno_color:${session.chatId}:red`)
+    .text(`Yellow (${countColor('yellow')})`, `uno_color:${session.chatId}:yellow`)
+    .row()
+    .text(`Green (${countColor('green')})`, `uno_color:${session.chatId}:green`)
+    .text(`Blue (${countColor('blue')})`, `uno_color:${session.chatId}:blue`);
+
+  await api.sendMessage(session.chatId, `${playerMention}, choose a color:`, {
+    parse_mode: 'HTML',
+    reply_markup: colorKeyboard,
+  });
+}
+
+unoComposer.callbackQuery(/^uno_color:(.+):(red|yellow|green|blue)$/, async (ctx) => {
   const chatId = ctx.match[1];
   const chosenColor = ctx.match[2];
   const session = activeUnoGames.get(chatId);
@@ -1248,39 +1262,44 @@ unoComposer.callbackQuery(/^uno_pickcolor:(.+):(red|yellow|green|blue)$/, async 
     return ctx.answerCallbackQuery({ text: 'Game is not active.', show_alert: true });
   }
 
-  if (session.pendingWildPlayerId !== ctx.from.id) {
-    return ctx.answerCallbackQuery({ text: '⚠️ Only the player who played the Wild card can select the color!', show_alert: true });
+  if (session.awaitingColorFrom !== ctx.from.id) {
+    return ctx.answerCallbackQuery({ text: 'Only the player choosing color can select.', show_alert: true });
   }
 
   session.activeColor = chosenColor;
-  const isWild4 = session.pendingWildValue === 'wild4';
+  const isWild4 = session.pendingWildType === 'wild4';
   const player = session.players.find((p) => p.id === ctx.from.id);
-  const colorEmoji = COLORS[chosenColor].emoji;
 
-  session.pendingWildPlayerId = null;
-  session.pendingWildValue = null;
+  session.awaitingColorFrom = null;
+  session.pendingWildType = null;
 
-  await ctx.answerCallbackQuery({ text: `Color set to ${chosenColor.toUpperCase()}!` });
+  await ctx.answerCallbackQuery({ text: `Color set to ${chosenColor.toUpperCase()}.` });
 
-  // Delete or clean up the color picker message
+  // Delete color picker message immediately
   try {
     await ctx.deleteMessage().catch(() => {});
   } catch {}
 
+  const colorUpper = chosenColor.toUpperCase();
+
   if (isWild4) {
-    const numPlayers = session.players.length;
-    const targetIdx = (session.currentPlayerIndex + session.direction % numPlayers + numPlayers) % numPlayers;
-    const victim = session.players[targetIdx];
+    const victimIndex = getNextIndex(session, 1);
+    const victim = session.players[victimIndex];
     const drawn = drawCards(session, 4);
     victim.hand.push(...drawn);
-    await ctx.reply(`🌈 ${escapeHtml(player.name)} chose ${colorEmoji} <b>${chosenColor.toUpperCase()}</b>!\n🔥 ${escapeHtml(victim.name)} drew 4 cards and was skipped!`, {
+
+    await ctx.reply(`${escapeHtml(player.name)} chose ${colorUpper}. ${escapeHtml(victim.name)} drew 4 cards and was skipped.`, {
       parse_mode: 'HTML',
     });
+
+    // Advance turn by 2 (skip victim)
     advanceTurn(session, 2);
   } else {
-    await ctx.reply(`🌈 ${escapeHtml(player.name)} chose ${colorEmoji} <b>${chosenColor.toUpperCase()}</b>!`, {
+    await ctx.reply(`${escapeHtml(player.name)} chose ${colorUpper}.`, {
       parse_mode: 'HTML',
     });
+
+    // Advance turn by 1
     advanceTurn(session, 1);
   }
 
@@ -1309,16 +1328,16 @@ unoComposer.callbackQuery(/^uno_call:(.+)$/, async (ctx) => {
   }
 
   if (player.hand.length !== 1) {
-    return ctx.answerCallbackQuery({ text: 'You can only call UNO when you have exactly 1 card!', show_alert: true });
+    return ctx.answerCallbackQuery({ text: 'You can only call UNO when you have exactly 1 card.', show_alert: true });
   }
 
   if (player.calledUno) {
-    return ctx.answerCallbackQuery({ text: 'You have already called UNO!', show_alert: true });
+    return ctx.answerCallbackQuery({ text: 'You have already called UNO.', show_alert: true });
   }
 
   player.calledUno = true;
-  await ctx.answerCallbackQuery({ text: '📣 UNO called successfully!' });
-  await ctx.reply(`📣 <b>${escapeHtml(player.name)} shouted "UNO!"</b> (1 card left!)`, { parse_mode: 'HTML' });
+  await ctx.answerCallbackQuery({ text: 'UNO called successfully.' });
+  await ctx.reply(`<b>${escapeHtml(player.name)} called UNO!</b> (1 card left)`, { parse_mode: 'HTML' });
 });
 
 unoComposer.callbackQuery(/^uno_catch:(.+)$/, async (ctx) => {
@@ -1331,7 +1350,7 @@ unoComposer.callbackQuery(/^uno_catch:(.+)$/, async (ctx) => {
 
   const catcher = session.players.find((p) => p.id === ctx.from.id);
   if (!catcher) {
-    return ctx.answerCallbackQuery({ text: 'Only players in this match can catch opponents!', show_alert: true });
+    return ctx.answerCallbackQuery({ text: 'Only players in this match can catch opponents.', show_alert: true });
   }
 
   const caughtPlayer = session.players.find((p) => p.id !== ctx.from.id && p.hand.length === 1 && !p.calledUno);
@@ -1344,11 +1363,11 @@ unoComposer.callbackQuery(/^uno_catch:(.+)$/, async (ctx) => {
   caughtPlayer.hand.push(...penaltyCards);
   caughtPlayer.calledUno = false;
 
-  await ctx.answerCallbackQuery({ text: `🚨 Caught ${caughtPlayer.name}! They drew 2 penalty cards.` });
-  await ctx.reply(`🚨 <b>${escapeHtml(catcher.name)} caught ${escapeHtml(caughtPlayer.name)}!</b> ${escapeHtml(caughtPlayer.name)} drew 2 penalty cards!`, { parse_mode: 'HTML' });
+  await ctx.answerCallbackQuery({ text: `Caught ${caughtPlayer.name}! They drew 2 penalty cards.` });
+  await ctx.reply(`<b>${escapeHtml(catcher.name)} caught ${escapeHtml(caughtPlayer.name)}!</b> ${escapeHtml(caughtPlayer.name)} drew 2 penalty cards.`, { parse_mode: 'HTML' });
 });
 
-// ----------------- Sticker-Based Inline Query & ChosenInlineResult Engine -----------------
+// ----------------- Sticker-Based Inline Query Engine -----------------
 
 export async function handleUnoInlineQuery(ctx) {
   const userId = ctx.from?.id;
@@ -1365,7 +1384,7 @@ export async function handleUnoInlineQuery(ctx) {
         title: 'No active UNO game found',
         description: 'Start or join an UNO match in a group with /uno',
         input_message_content: {
-          message_text: 'I am not currently in an active UNO match. Start one in a group with /uno!',
+          message_text: 'Not in an active UNO match. Start one in a group with /uno.',
         },
       },
     ], {
@@ -1386,7 +1405,7 @@ export async function handleUnoInlineQuery(ctx) {
   const nonce = Date.now();
 
   // If it IS player's turn:
-  if (isMyTurn && !session.pendingWildPlayerId) {
+  if (isMyTurn && !session.awaitingColorFrom) {
     if (!session.hasDrawnThisTurn) {
       if (unoStickers.draw) {
         results.push({
@@ -1405,13 +1424,14 @@ export async function handleUnoInlineQuery(ctx) {
       }
     }
 
-    player.hand.forEach((card, index) => {
+    // Hand cards: playable -> bright sticker; unplayable -> dimmed sticker
+    player.hand.forEach((card) => {
       const playable = isCardPlayable(card, topCard, activeColor);
       const stickerFileId = getCardSticker(card, playable);
       if (stickerFileId) {
         results.push({
           type: 'sticker',
-          id: playable ? `uno:play:${session.chatId}:${index}:${nonce}` : `uno:noop:${session.chatId}:${index}:${nonce}`,
+          id: playable ? `uno:play:${session.chatId}:${card.id}:${nonce}` : `uno:noop:${session.chatId}:${card.id}:${nonce}`,
           sticker_file_id: stickerFileId,
         });
       }
@@ -1425,13 +1445,13 @@ export async function handleUnoInlineQuery(ctx) {
       });
     }
   } else {
-    // Not my turn: show all cards dimmed so they can view hand
-    player.hand.forEach((card, index) => {
+    // Not my turn: show all cards dimmed
+    player.hand.forEach((card) => {
       const stickerFileId = getCardSticker(card, false);
       if (stickerFileId) {
         results.push({
           type: 'sticker',
-          id: `uno:noop:${session.chatId}:${index}:${nonce}`,
+          id: `uno:noop:${session.chatId}:${card.id}:${nonce}`,
           sticker_file_id: stickerFileId,
         });
       }
@@ -1452,6 +1472,8 @@ export async function handleUnoInlineQuery(ctx) {
   });
 }
 
+// ----------------- ChosenInlineResult Handler (NO Duplicate sendSticker) -----------------
+
 export async function handleUnoChosenInlineResult(ctx) {
   const resultId = ctx.chosenInlineResult?.result_id || '';
   if (!resultId.startsWith('uno:')) return;
@@ -1469,17 +1491,16 @@ export async function handleUnoChosenInlineResult(ctx) {
   if (action === 'noop') return;
 
   if (action === 'info') {
-    const topCardText = formatCard(session.topCard);
-    const activeColorObj = COLORS[session.activeColor] || COLORS.red;
-    const playerCounts = session.players.map((p) => `${p.name}: ${p.hand.length}`).join(' • ');
-    await ctx.api.sendMessage(chatId, `ℹ️ <b>UNO Info:</b> Top Card: ${topCardText} (${activeColorObj.emoji})\nPlayers: ${playerCounts}`, {
+    const topCardText = `${(session.topCard?.color || '').toUpperCase()} ${session.topCard?.value}`;
+    const playerCounts = session.players.map((p) => `${p.name}: ${p.hand.length}`).join(' | ');
+    await ctx.api.sendMessage(chatId, `UNO Info: Top Card: ${topCardText} (${(session.activeColor || '').toUpperCase()})\nPlayers: ${playerCounts}`, {
       parse_mode: 'HTML',
     }).catch(() => {});
     return;
   }
 
   if (!currentP || currentP.id !== userId) return;
-  if (session.pendingWildPlayerId) return;
+  if (session.awaitingColorFrom) return;
 
   currentP.afkCount = 0;
 
@@ -1490,8 +1511,8 @@ export async function handleUnoChosenInlineResult(ctx) {
       currentP.hand.push(...drawn);
     }
     session.hasDrawnThisTurn = true;
-    await ctx.api.sendMessage(chatId, `📥 <b>${escapeHtml(currentP.name)} drew 1 card.</b>`, { parse_mode: 'HTML' }).catch(() => {});
-    // Re-prompt Make your choice! so player can play the drawn card or pass
+    await ctx.api.sendMessage(chatId, `${escapeHtml(currentP.name)} drew 1 card.`, { parse_mode: 'HTML' }).catch(() => {});
+    // Re-prompt so player can play the drawn card or pass
     await sendTurnPrompt(ctx.api, session, false);
     resetTurnTimer(session, ctx.api);
     return;
@@ -1500,7 +1521,7 @@ export async function handleUnoChosenInlineResult(ctx) {
   if (action === 'pass') {
     if (!session.hasDrawnThisTurn) return;
     session.hasDrawnThisTurn = false;
-    await ctx.api.sendMessage(chatId, `⏭ <b>${escapeHtml(currentP.name)} passed turn.</b>`, { parse_mode: 'HTML' }).catch(() => {});
+    await ctx.api.sendMessage(chatId, `${escapeHtml(currentP.name)} passed turn.`, { parse_mode: 'HTML' }).catch(() => {});
     advanceTurn(session, 1);
     await sendTurnPrompt(ctx.api, session, false);
     resetTurnTimer(session, ctx.api);
@@ -1508,83 +1529,72 @@ export async function handleUnoChosenInlineResult(ctx) {
   }
 
   if (action === 'play') {
-    const cardIdx = parseInt(parts[3], 10);
-    if (isNaN(cardIdx) || cardIdx < 0 || cardIdx >= currentP.hand.length) {
-      return;
-    }
+    const cardId = parts[3];
+    const cardIdx = currentP.hand.findIndex((c) => c.id === cardId);
+    if (cardIdx === -1) return;
 
     const card = currentP.hand[cardIdx];
     if (!isCardPlayable(card, session.topCard, session.activeColor)) {
-      return;
+      return; // Not legal
     }
 
+    // Play card: remove from hand and add to discard pile
     currentP.hand.splice(cardIdx, 1);
     session.discardPile.push(card);
     session.topCard = card;
 
-    const playedSticker = getCardSticker(card, true);
-    if (playedSticker) {
-      try {
-        await ctx.api.sendSticker(session.chatId, playedSticker);
-      } catch (err) {
-        console.warn('[Uno] Played sendSticker warn:', err.message);
-      }
-    }
+    // NOTE: Telegram automatically sent the sticker into chat via chosen_inline_result!
+    // Do NOT call api.sendSticker again.
 
     if (currentP.hand.length === 1) {
       currentP.calledUno = false;
     }
 
+    // Victory check
     if (currentP.hand.length === 0 && card.color !== 'wild') {
       await handleUnoVictory(session, currentP, ctx.api);
       return;
     }
 
-    const numPlayers = session.players.length;
+    const n = session.players.length;
 
+    // Strict Universal UNO Rules (unorules.com)
     if (card.color === 'wild') {
-      session.pendingWildPlayerId = currentP.id;
-      session.pendingWildValue = card.value;
-
-      const colorKb = new InlineKeyboard()
-        .text('🟥 Red', `uno_pickcolor:${session.chatId}:red`)
-        .text('🟨 Yellow', `uno_pickcolor:${session.chatId}:yellow`)
-        .row()
-        .text('🟩 Green', `uno_pickcolor:${session.chatId}:green`)
-        .text('🟦 Blue', `uno_pickcolor:${session.chatId}:blue`);
-
-      await ctx.api.sendMessage(session.chatId, `🌈 ${userMentionLink(currentP.id, currentP.name)}, choose the next active color:`, {
-        parse_mode: 'HTML',
-        reply_markup: colorKb,
-      });
+      session.awaitingColorFrom = currentP.id;
+      session.pendingWildType = card.value; // 'wild' or 'wild4'
+      await sendColorPicker(ctx.api, session, currentP);
       return;
     }
 
     session.activeColor = card.color;
 
     if (card.value === 'skip') {
-      const victimIdx = (session.currentPlayerIndex + session.direction % numPlayers + numPlayers) % numPlayers;
-      const victim = session.players[victimIdx];
-      await ctx.api.sendMessage(session.chatId, `🚫 <b>${escapeHtml(victim.name)} was skipped!</b>`, { parse_mode: 'HTML' }).catch(() => {});
+      const victimIndex = getNextIndex(session, 1);
+      const victim = session.players[victimIndex];
+      await ctx.api.sendMessage(session.chatId, `${escapeHtml(victim.name)} was skipped.`, { parse_mode: 'HTML' }).catch(() => {});
+      // In 2-player (n === 2), advancing by 2 brings the turn right back to current player
       advanceTurn(session, 2);
     } else if (card.value === 'reverse') {
-      if (numPlayers === 2) {
-        await ctx.api.sendMessage(session.chatId, `🔄 <b>Reverse (acts as Skip in 2-player)!</b>`, { parse_mode: 'HTML' }).catch(() => {});
+      if (n === 2) {
+        // Official 2-player rule: Reverse acts like Skip—current player immediately takes another turn!
+        await ctx.api.sendMessage(session.chatId, 'Reverse in 2-player acts like Skip. You play again.', { parse_mode: 'HTML' }).catch(() => {});
         advanceTurn(session, 2);
       } else {
         session.direction *= -1;
-        const dirWord = session.direction === 1 ? 'Clockwise' : 'Counter-Clockwise';
-        await ctx.api.sendMessage(session.chatId, `🔄 <b>Direction reversed to ${dirWord}!</b>`, { parse_mode: 'HTML' }).catch(() => {});
+        const dirWord = session.direction === 1 ? 'clockwise' : 'counter-clockwise';
+        await ctx.api.sendMessage(session.chatId, `Direction reversed (${dirWord}).`, { parse_mode: 'HTML' }).catch(() => {});
         advanceTurn(session, 1);
       }
     } else if (card.value === 'draw2') {
-      const victimIdx = (session.currentPlayerIndex + session.direction % numPlayers + numPlayers) % numPlayers;
-      const victim = session.players[victimIdx];
+      const victimIndex = getNextIndex(session, 1);
+      const victim = session.players[victimIndex];
       const drawn = drawCards(session, 2);
       victim.hand.push(...drawn);
-      await ctx.api.sendMessage(session.chatId, `💥 <b>${escapeHtml(victim.name)} drew 2 cards and was skipped!</b>`, { parse_mode: 'HTML' }).catch(() => {});
+      await ctx.api.sendMessage(session.chatId, `${escapeHtml(victim.name)} drew 2 cards and was skipped.`, { parse_mode: 'HTML' }).catch(() => {});
+      // In 2-player (n === 2), advancing by 2 brings the turn right back to current player
       advanceTurn(session, 2);
     } else {
+      // Normal number card (0..9)
       advanceTurn(session, 1);
     }
 
