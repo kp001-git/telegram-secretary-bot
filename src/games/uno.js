@@ -117,6 +117,16 @@ export function getCardKey(card) {
   return `${colorPrefix}_${card.value}`;
 }
 
+export function formatTopCardLabel(card) {
+  if (!card) return 'Card';
+  if (card.value === 'draw2') return '+2';
+  if (card.value === 'skip') return 'Skip';
+  if (card.value === 'reverse') return 'Reverse';
+  if (card.value === 'wild') return 'Wild';
+  if (card.value === 'wild4') return '+4';
+  return String(card.value);
+}
+
 export function getCardSticker(card, isPlayable = true) {
   const key = getCardKey(card);
   if (isPlayable) {
@@ -283,25 +293,23 @@ export async function sendTurnPrompt(api, session, isFirstTurn = false) {
 
     const prefix = isFirstTurn ? 'First' : 'Next';
     const colorText = (session.activeColor || 'RED').toUpperCase();
-    const countText = `${currentPlayer.hand.length} cards`;
+    const cardLabel = formatTopCardLabel(session.topCard);
 
-    const text = `${prefix}: ${playerLink} (${countText}) | Color: <b>${colorText}</b>`;
+    const text = `${prefix}: ${playerLink} | ${cardLabel} (${colorText})`;
 
     const keyboard = new InlineKeyboard();
+    keyboard.switchInlineCurrent('Make your choice!', '');
 
     // Show Call UNO! and Catch! only when a player has 1 card left
     const hasOneCardUncalled = session.players.some((p) => p.hand.length === 1 && !p.calledUno);
     const hasOneCardAny = session.players.some((p) => p.hand.length === 1);
     if (hasOneCardAny) {
+      keyboard.row();
       keyboard.text('Call UNO!', `uno_call:${session.chatId}`);
       if (hasOneCardUncalled) {
         keyboard.text('Catch!', `uno_catch:${session.chatId}`);
       }
-      keyboard.row();
     }
-
-    // Switch inline current chat button
-    keyboard.switchInlineCurrent('Make your choice!', '');
 
     const sent = await api.sendMessage(session.chatId, text, {
       parse_mode: 'HTML',
@@ -1234,83 +1242,19 @@ async function startGameSession(session, api, ctx) {
   resetTurnTimer(session, api);
 }
 
-// ----------------- Color Picker Palette with Hand Counts (Zero Emojis) -----------------
+// ----------------- Color Picker (Private Inline Prompt, Zero Emojis) -----------------
 
-async function sendColorPicker(api, session, player) {
-  const countColor = (c) => player.hand.filter((card) => card.color === c).length;
+export async function sendColorPicker(api, session, player) {
   const playerMention = userMentionLink(player.id, player.name);
+  const keyboard = new InlineKeyboard().switchInlineCurrent('Make your choice!', '');
 
-  const colorKeyboard = new InlineKeyboard()
-    .text(`Red (${countColor('red')})`, `uno_color:${session.chatId}:red`)
-    .text(`Yellow (${countColor('yellow')})`, `uno_color:${session.chatId}:yellow`)
-    .row()
-    .text(`Green (${countColor('green')})`, `uno_color:${session.chatId}:green`)
-    .text(`Blue (${countColor('blue')})`, `uno_color:${session.chatId}:blue`);
-
-  await api.sendMessage(session.chatId, `${playerMention}, choose a color:`, {
+  await api.sendMessage(session.chatId, `${playerMention}, choose a color.`, {
     parse_mode: 'HTML',
-    reply_markup: colorKeyboard,
+    reply_markup: keyboard,
+    link_preview_options: { is_disabled: true },
+    disable_web_page_preview: true,
   });
 }
-
-unoComposer.callbackQuery(/^uno_color:(.+):(red|yellow|green|blue)$/, async (ctx) => {
-  const chatId = ctx.match[1];
-  const chosenColor = ctx.match[2];
-  const session = activeUnoGames.get(chatId);
-
-  if (!session || session.status !== 'playing') {
-    return ctx.answerCallbackQuery({ text: 'Game is not active.', show_alert: true });
-  }
-
-  if (session.awaitingColorFrom !== ctx.from.id) {
-    return ctx.answerCallbackQuery({ text: 'Only the player choosing color can select.', show_alert: true });
-  }
-
-  session.activeColor = chosenColor;
-  const isWild4 = session.pendingWildType === 'wild4';
-  const player = session.players.find((p) => p.id === ctx.from.id);
-
-  session.awaitingColorFrom = null;
-  session.pendingWildType = null;
-
-  await ctx.answerCallbackQuery({ text: `Color set to ${chosenColor.toUpperCase()}.` });
-
-  // Delete color picker message immediately
-  try {
-    await ctx.deleteMessage().catch(() => {});
-  } catch {}
-
-  const colorUpper = chosenColor.toUpperCase();
-
-  if (isWild4) {
-    const victimIndex = getNextIndex(session, 1);
-    const victim = session.players[victimIndex];
-    const drawn = drawCards(session, 4);
-    victim.hand.push(...drawn);
-
-    await ctx.reply(`${escapeHtml(player.name)} chose ${colorUpper}. ${escapeHtml(victim.name)} drew 4 cards and was skipped.`, {
-      parse_mode: 'HTML',
-    });
-
-    // Advance turn by 2 (skip victim)
-    advanceTurn(session, 2);
-  } else {
-    await ctx.reply(`${escapeHtml(player.name)} chose ${colorUpper}.`, {
-      parse_mode: 'HTML',
-    });
-
-    // Advance turn by 1
-    advanceTurn(session, 1);
-  }
-
-  if (player && player.hand.length === 0) {
-    await handleUnoVictory(session, player, ctx.api);
-    return;
-  }
-
-  await sendTurnPrompt(ctx.api, session, false);
-  resetTurnTimer(session, ctx.api);
-});
 
 unoComposer.callbackQuery(/^uno_call:(.+)$/, async (ctx) => {
   const chatId = ctx.match[1];
@@ -1404,6 +1348,46 @@ export async function handleUnoInlineQuery(ctx) {
   const results = [];
   const nonce = Date.now();
 
+  // If session is awaiting color choice from this user:
+  if (session.awaitingColorFrom === userId) {
+    const redCount = player.hand.filter((c) => c.color === 'red').length;
+    const yellowCount = player.hand.filter((c) => c.color === 'yellow').length;
+    const greenCount = player.hand.filter((c) => c.color === 'green').length;
+    const blueCount = player.hand.filter((c) => c.color === 'blue').length;
+
+    const colorResults = [
+      {
+        type: 'article',
+        id: `uno:color:${session.chatId}:red:${nonce}`,
+        title: `Red (${redCount})`,
+        input_message_content: { message_text: 'Color: RED' },
+      },
+      {
+        type: 'article',
+        id: `uno:color:${session.chatId}:yellow:${nonce}`,
+        title: `Yellow (${yellowCount})`,
+        input_message_content: { message_text: 'Color: YELLOW' },
+      },
+      {
+        type: 'article',
+        id: `uno:color:${session.chatId}:green:${nonce}`,
+        title: `Green (${greenCount})`,
+        input_message_content: { message_text: 'Color: GREEN' },
+      },
+      {
+        type: 'article',
+        id: `uno:color:${session.chatId}:blue:${nonce}`,
+        title: `Blue (${blueCount})`,
+        input_message_content: { message_text: 'Color: BLUE' },
+      },
+    ];
+
+    return ctx.answerInlineQuery(colorResults, {
+      cache_time: 0,
+      is_personal: true,
+    });
+  }
+
   // If it IS player's turn:
   if (isMyTurn && !session.awaitingColorFrom) {
     if (!session.hasDrawnThisTurn) {
@@ -1479,16 +1463,22 @@ export async function handleUnoChosenInlineResult(ctx) {
   if (!resultId.startsWith('uno:')) return;
 
   const parts = resultId.split(':');
-  const action = parts[1]; // 'play' | 'draw' | 'pass' | 'info' | 'noop'
+  const action = parts[1]; // 'play' | 'draw' | 'pass' | 'info' | 'noop' | 'color'
   const chatId = parts[2];
   const session = activeUnoGames.get(chatId);
 
   if (!session || session.status !== 'playing') return;
 
   const userId = ctx.from?.id;
-  const currentP = session.players[session.currentPlayerIndex];
 
-  if (action === 'noop') return;
+  // Out-of-turn selection notice
+  if (action === 'noop') {
+    const playerMention = userMentionLink(userId, ctx.from?.first_name || 'Player');
+    await ctx.api.sendMessage(chatId, `${playerMention}, it is not your turn.`, {
+      parse_mode: 'HTML',
+    }).catch(() => {});
+    return;
+  }
 
   if (action === 'info') {
     const topCardText = `${(session.topCard?.color || '').toUpperCase()} ${session.topCard?.value}`;
@@ -1499,7 +1489,72 @@ export async function handleUnoChosenInlineResult(ctx) {
     return;
   }
 
-  if (!currentP || currentP.id !== userId) return;
+  // Handle inline private color selection
+  if (action === 'color') {
+    if (session.awaitingColorFrom !== userId) {
+      const playerMention = userMentionLink(userId, ctx.from?.first_name || 'Player');
+      await ctx.api.sendMessage(chatId, `${playerMention}, it is not your turn.`, {
+        parse_mode: 'HTML',
+      }).catch(() => {});
+      return;
+    }
+
+    const chosenColor = parts[3]; // 'red' | 'yellow' | 'green' | 'blue'
+    if (!['red', 'yellow', 'green', 'blue'].includes(chosenColor)) return;
+
+    session.activeColor = chosenColor;
+    const isWild4 = session.pendingWildType === 'wild4';
+    const player = session.players.find((p) => p.id === userId);
+
+    session.awaitingColorFrom = null;
+    session.pendingWildType = null;
+
+    const colorUpper = chosenColor.toUpperCase();
+
+    if (isWild4) {
+      const victimIndex = getNextIndex(session, 1);
+      const victim = session.players[victimIndex];
+      const drawn = drawCards(session, 4);
+      victim.hand.push(...drawn);
+
+      await ctx.api.sendMessage(
+        session.chatId,
+        `${escapeHtml(player.name)} chose ${colorUpper}. ${escapeHtml(victim.name)} drew 4 cards and was skipped.`,
+        { parse_mode: 'HTML' }
+      ).catch(() => {});
+
+      // Advance turn by 2 (skip victim)
+      advanceTurn(session, 2);
+    } else {
+      await ctx.api.sendMessage(
+        session.chatId,
+        `${escapeHtml(player.name)} chose ${colorUpper}.`,
+        { parse_mode: 'HTML' }
+      ).catch(() => {});
+
+      // Advance turn by 1
+      advanceTurn(session, 1);
+    }
+
+    if (player && player.hand.length === 0) {
+      await handleUnoVictory(session, player, ctx.api);
+      return;
+    }
+
+    await sendTurnPrompt(ctx.api, session, false);
+    resetTurnTimer(session, ctx.api);
+    return;
+  }
+
+  const currentP = session.players[session.currentPlayerIndex];
+  if (!currentP || currentP.id !== userId) {
+    const playerMention = userMentionLink(userId, ctx.from?.first_name || 'Player');
+    await ctx.api.sendMessage(chatId, `${playerMention}, it is not your turn.`, {
+      parse_mode: 'HTML',
+    }).catch(() => {});
+    return;
+  }
+
   if (session.awaitingColorFrom) return;
 
   currentP.afkCount = 0;
@@ -1575,12 +1630,13 @@ export async function handleUnoChosenInlineResult(ctx) {
       // In 2-player (n === 2), advancing by 2 brings the turn right back to current player
       advanceTurn(session, 2);
     } else if (card.value === 'reverse') {
+      session.direction *= -1;
       if (n === 2) {
-        // Official 2-player rule: Reverse acts like Skip—current player immediately takes another turn!
-        await ctx.api.sendMessage(session.chatId, 'Reverse in 2-player acts like Skip. You play again.', { parse_mode: 'HTML' }).catch(() => {});
-        advanceTurn(session, 2);
+        // Silent 2-player handoff: keep turn on the player who played Reverse
+        session.hasDrawnThisTurn = false;
+        session.awaitingColorFrom = null;
+        session.pendingWildType = null;
       } else {
-        session.direction *= -1;
         const dirWord = session.direction === 1 ? 'clockwise' : 'counter-clockwise';
         await ctx.api.sendMessage(session.chatId, `Direction reversed (${dirWord}).`, { parse_mode: 'HTML' }).catch(() => {});
         advanceTurn(session, 1);
