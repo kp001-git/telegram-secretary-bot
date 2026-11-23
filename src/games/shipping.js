@@ -1,15 +1,18 @@
 import { Composer } from 'grammy';
 import {
-  getLatestShipRecord,
+  getDailyCouple,
+  recordDailyCouple,
   getShippingCandidates,
   getRecentShippingPairs,
-  recordNewShip,
   getShippingHistory,
   getUserShippingStats,
   getTimeUntilMidnight,
 } from '../db.js';
 
 export const shippingComposer = new Composer();
+
+// In-memory anti-spam debounce (3s per chat)
+const shippingCooldowns = new Map();
 
 function escapeHtml(text) {
   if (!text) return '';
@@ -29,16 +32,12 @@ function formatRemainingTime(hours, minutes) {
   return `${hours} hours ${minutes} minutes`;
 }
 
-function getIstDateKey(dateVal) {
-  try {
-    const d = new Date(dateVal);
-    if (isNaN(d.getTime())) return String(dateVal).slice(0, 10);
-    // Add IST offset (+5:30)
-    const istTime = new Date(d.getTime() + (5 * 60 + 30) * 60 * 1000);
-    return istTime.toISOString().slice(0, 10);
-  } catch {
-    return String(dateVal).slice(0, 10);
-  }
+function getShipTitle(percent) {
+  if (percent >= 90) return 'Soulmates ❤️';
+  if (percent >= 75) return 'Made for Each Other 💞';
+  if (percent >= 50) return "There's a Spark ✨";
+  if (percent >= 25) return 'Just Friends... For Now 😉';
+  return 'Zero Chemistry ⚡';
 }
 
 function formatDate(dateVal) {
@@ -57,43 +56,39 @@ function formatDate(dateVal) {
 }
 
 /**
- * Command 1: /shipping (Group chats only)
+ * Command 1: /couple (Group chats only) — Locked Couple of the Day
  */
-shippingComposer.command('shipping', async (ctx) => {
+shippingComposer.command('couple', async (ctx) => {
   if (ctx.chat?.type === 'private') {
     return ctx.reply('Sorry, this command is only for chats.');
   }
 
   const chatId = String(ctx.chat.id);
-  const latestShip = await getLatestShipRecord(chatId);
   const { hours, minutes, todayKey } = getTimeUntilMidnight();
 
-  if (latestShip && latestShip.shippedAt) {
-    const shippedDateKey = getIstDateKey(latestShip.shippedAt);
+  // 1. Check if today's Couple of the Day is already locked in Turso
+  const lockedCouple = await getDailyCouple(chatId, todayKey);
+  if (lockedCouple) {
+    const timeLeftStr = formatRemainingTime(hours, minutes);
+    const u1Display = userMentionLink(lockedCouple.user1Id, lockedCouple.user1Name);
+    const u2Display = userMentionLink(lockedCouple.user2Id, lockedCouple.user2Name);
 
-    // If couple already chosen on the current calendar day (resets at midnight IST)
-    if (shippedDateKey === todayKey) {
-      const timeLeftStr = formatRemainingTime(hours, minutes);
-      const u1Display = userMentionLink(latestShip.user1Id, latestShip.user1Name);
-      const u2Display = userMentionLink(latestShip.user2Id, latestShip.user2Name);
+    const response = [
+      'Couple of the day:',
+      `${u1Display} + ${u2Display} - ❤️`,
+      '',
+      `New couple of the day may be chosen in ${timeLeftStr}`,
+    ].join('\n');
 
-      const response = [
-        'Couple of the day:',
-        `${u1Display} + ${u2Display} - ❤️`,
-        '',
-        `New couple of the day may be chosen in ${timeLeftStr}`,
-      ].join('\n');
-
-      return ctx.reply(response, {
-        parse_mode: 'HTML',
-        link_preview_options: { is_disabled: true },
-        disable_web_page_preview: true,
-      });
-    }
+    return ctx.reply(response, {
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      disable_web_page_preview: true,
+    });
   }
 
+  // 2. Roll a new Couple of the Day
   const rawCandidates = await getShippingCandidates(chatId);
-  // Strict deduplication by String(userId)
   const uniqueMap = new Map();
   for (const c of rawCandidates || []) {
     const uid = String(c.userId || c.user_id);
@@ -117,10 +112,6 @@ shippingComposer.command('shipping', async (ctx) => {
   // Anti-repeat pair guard: inspect recent shipped pairs in this chat
   const recentPairs = await getRecentShippingPairs(chatId, 5);
 
-  // Determine how many recent pairs to strictly exclude:
-  // - If >= 4 candidates: exclude pairs shipped in the last 3 rolls
-  // - If 3 candidates: exclude pair shipped in the immediate last roll
-  // - If 2 candidates: only 1 possible pair exists, so no exclusion
   const forbiddenCount =
     candidates.length >= 4
       ? Math.min(3, recentPairs.length)
@@ -183,7 +174,7 @@ shippingComposer.command('shipping', async (ctx) => {
   const u1Name = c1.firstName || (c1.username ? `@${c1.username}` : 'Member');
   const u2Name = c2.firstName || (c2.username ? `@${c2.username}` : 'Member');
 
-  await recordNewShip(chatId, { userId: c1.userId, name: u1Name }, { userId: c2.userId, name: u2Name });
+  await recordDailyCouple(chatId, todayKey, { userId: c1.userId, name: u1Name }, { userId: c2.userId, name: u2Name });
 
   const u1Display = userMentionLink(c1.userId, u1Name);
   const u2Display = userMentionLink(c2.userId, u2Name);
@@ -204,7 +195,91 @@ shippingComposer.command('shipping', async (ctx) => {
 });
 
 /**
- * Command 2: /last (Group chats only)
+ * Command 2: /shipping (Group chats only) — Unlimited Random Ship (Excludes Today's Locked Couple)
+ */
+shippingComposer.command('shipping', async (ctx) => {
+  if (ctx.chat?.type === 'private') {
+    return ctx.reply('Sorry, this command is only for chats.');
+  }
+
+  const chatId = String(ctx.chat.id);
+
+  // Anti-spam flood protection (3 seconds per group)
+  const now = Date.now();
+  const lastRun = shippingCooldowns.get(chatId) || 0;
+  if (now - lastRun < 3000) {
+    return;
+  }
+  shippingCooldowns.set(chatId, now);
+
+  const { todayKey } = getTimeUntilMidnight();
+  const lockedCouple = await getDailyCouple(chatId, todayKey);
+
+  const rawCandidates = await getShippingCandidates(chatId);
+  const uniqueMap = new Map();
+  for (const c of rawCandidates || []) {
+    const uid = String(c.userId || c.user_id);
+    if (!uid || uid === 'undefined' || uid === 'null' || uid === '0') continue;
+    if (!uniqueMap.has(uid)) {
+      uniqueMap.set(uid, c);
+    }
+  }
+  let candidates = Array.from(uniqueMap.values());
+
+  // Strictly exclude BOTH members of today's locked Couple of the Day
+  if (lockedCouple) {
+    const l1 = String(lockedCouple.user1Id);
+    const l2 = String(lockedCouple.user2Id);
+    candidates = candidates.filter((m) => {
+      const mid = String(m.userId);
+      return mid !== l1 && mid !== l2;
+    });
+  }
+
+  if (candidates.length < 2) {
+    return ctx.reply("Not enough available members to ship right now (today's Couple of the Day is off-limits!).");
+  }
+
+  // Fisher-Yates shuffle
+  for (let i = candidates.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+  }
+
+  const c1 = candidates[0];
+  const c2 = candidates[1];
+
+  if (!c1 || !c2 || String(c1.userId) === String(c2.userId)) {
+    return ctx.reply("Not enough available members to ship right now (today's Couple of the Day is off-limits!).");
+  }
+
+  const percentage = Math.floor(Math.random() * 101);
+  const filled = Math.round(percentage / 10);
+  const bar = '█'.repeat(filled) + '░'.repeat(10 - filled);
+  const title = getShipTitle(percentage);
+
+  const u1Name = c1.firstName || (c1.username ? `@${c1.username}` : 'Member');
+  const u2Name = c2.firstName || (c2.username ? `@${c2.username}` : 'Member');
+  const u1Display = userMentionLink(c1.userId, u1Name);
+  const u2Display = userMentionLink(c2.userId, u2Name);
+
+  const response = [
+    '❤️ <b>Shipping Result:</b>',
+    `${u1Display} + ${u2Display}`,
+    '',
+    `Compatibility: <b>${percentage}%</b> [${bar}]`,
+    `<i>${title}</i>`,
+  ].join('\n');
+
+  await ctx.reply(response, {
+    parse_mode: 'HTML',
+    link_preview_options: { is_disabled: true },
+    disable_web_page_preview: true,
+  });
+});
+
+/**
+ * Command 3: /last (Group chats only)
  */
 shippingComposer.command('last', async (ctx) => {
   if (ctx.chat?.type === 'private') {

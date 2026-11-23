@@ -1615,6 +1615,19 @@ await db.execute(`
 `);
 
 await db.execute(`
+  CREATE TABLE IF NOT EXISTS shipping_daily (
+    chat_id TEXT NOT NULL,
+    ship_date TEXT NOT NULL,
+    user1_id INTEGER NOT NULL,
+    user1_name TEXT NOT NULL,
+    user2_id INTEGER NOT NULL,
+    user2_name TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (chat_id, ship_date)
+  );
+`);
+
+await db.execute(`
   CREATE TABLE IF NOT EXISTS shipping_user_stats (
     user_id INTEGER NOT NULL,
     chat_id TEXT NOT NULL,
@@ -1732,6 +1745,130 @@ export async function getShippingCandidates(chatId) {
 }
 
 /**
+ * Get the locked Couple of the Day for a chat on a given IST date (YYYY-MM-DD).
+ */
+export async function getDailyCouple(chatId, shipDate) {
+  try {
+    const res = await db.execute({
+      sql: `
+        SELECT chat_id, ship_date, user1_id, user1_name, user2_id, user2_name, created_at
+        FROM shipping_daily
+        WHERE chat_id = ? AND ship_date = ?
+        LIMIT 1
+      `,
+      args: [String(chatId), String(shipDate)],
+    });
+    if (res.rows && res.rows.length > 0) {
+      const r = res.rows[0];
+      return {
+        chatId: r.chat_id,
+        shipDate: r.ship_date,
+        user1Id: Number(r.user1_id),
+        user1Name: r.user1_name,
+        user2Id: Number(r.user2_id),
+        user2Name: r.user2_name,
+        createdAt: r.created_at,
+      };
+    }
+
+    // Fallback: check shipping_history for today in case of pre-existing record
+    const histRes = await db.execute({
+      sql: `
+        SELECT id, chat_id, user1_id, user1_name, user2_id, user2_name, shipped_at
+        FROM shipping_history
+        WHERE chat_id = ? AND (DATE(shipped_at, '+330 minutes') = ? OR DATE(shipped_at) = ?)
+        ORDER BY id DESC
+        LIMIT 1
+      `,
+      args: [String(chatId), String(shipDate), String(shipDate)],
+    });
+    if (histRes.rows && histRes.rows.length > 0) {
+      const hr = histRes.rows[0];
+      // Backfill into shipping_daily
+      await db.execute({
+        sql: `
+          INSERT OR IGNORE INTO shipping_daily (chat_id, ship_date, user1_id, user1_name, user2_id, user2_name, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `,
+        args: [
+          String(chatId),
+          String(shipDate),
+          Number(hr.user1_id),
+          String(hr.user1_name),
+          Number(hr.user2_id),
+          String(hr.user2_name),
+          hr.shipped_at || new Date().toISOString(),
+        ],
+      }).catch(() => {});
+
+      return {
+        chatId: hr.chat_id,
+        shipDate,
+        user1Id: Number(hr.user1_id),
+        user1Name: hr.user1_name,
+        user2Id: Number(hr.user2_id),
+        user2Name: hr.user2_name,
+        createdAt: hr.shipped_at,
+      };
+    }
+
+    return null;
+  } catch (err) {
+    console.error(`[Shipping DB] Failed to get daily couple for ${chatId}:`, err.message);
+    return null;
+  }
+}
+
+/**
+ * Atomically record the locked Couple of the Day in shipping_daily,
+ * history, and increment user times_chosen counters.
+ */
+export async function recordDailyCouple(chatId, shipDate, user1, user2) {
+  const statements = [
+    {
+      sql: `
+        INSERT INTO shipping_daily (chat_id, ship_date, user1_id, user1_name, user2_id, user2_name, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(chat_id, ship_date) DO NOTHING
+      `,
+      args: [String(chatId), String(shipDate), Number(user1.userId), String(user1.name), Number(user2.userId), String(user2.name)],
+    },
+    {
+      sql: `
+        INSERT INTO shipping_history (chat_id, user1_id, user1_name, user2_id, user2_name, shipped_at)
+        VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+      `,
+      args: [String(chatId), Number(user1.userId), String(user1.name), Number(user2.userId), String(user2.name)],
+    },
+    {
+      sql: `
+        INSERT INTO shipping_user_stats (user_id, chat_id, times_chosen)
+        VALUES (?, ?, 1)
+        ON CONFLICT(user_id, chat_id) DO UPDATE SET
+          times_chosen = shipping_user_stats.times_chosen + 1
+      `,
+      args: [Number(user1.userId), String(chatId)],
+    },
+    {
+      sql: `
+        INSERT INTO shipping_user_stats (user_id, chat_id, times_chosen)
+        VALUES (?, ?, 1)
+        ON CONFLICT(user_id, chat_id) DO UPDATE SET
+          times_chosen = shipping_user_stats.times_chosen + 1
+      `,
+      args: [Number(user2.userId), String(chatId)],
+    },
+  ];
+
+  try {
+    await db.batch(statements, 'write');
+  } catch (err) {
+    console.error(`[Shipping DB] Failed to record daily couple in ${chatId}:`, err.message);
+    throw err;
+  }
+}
+
+/**
  * Record a new couple in history and increment user times_chosen counters atomically.
  */
 export async function recordNewShip(chatId, user1, user2) {
@@ -1804,17 +1941,22 @@ export async function getRecentShippingPairs(chatId, limit = 5) {
 export async function clearTodayShippingRecords() {
   try {
     const { todayKey } = getTimeUntilMidnight();
-    // shipped_at is stored in UTC (CURRENT_TIMESTAMP)
-    // Compare date converted to IST (+330 minutes) as well as raw date string
-    const res = await db.execute({
-      sql: `
-        DELETE FROM shipping_history
-        WHERE DATE(shipped_at, '+330 minutes') = ?
-           OR DATE(shipped_at) = ?
-      `,
-      args: [todayKey, todayKey],
-    });
-    return res.rowsAffected || 0;
+    // Clear both shipping_daily and shipping_history for today
+    const res = await db.batch([
+      {
+        sql: `DELETE FROM shipping_daily WHERE ship_date = ?`,
+        args: [todayKey],
+      },
+      {
+        sql: `
+          DELETE FROM shipping_history
+          WHERE DATE(shipped_at, '+330 minutes') = ?
+             OR DATE(shipped_at) = ?
+        `,
+        args: [todayKey, todayKey],
+      },
+    ], 'write');
+    return (res[0]?.rowsAffected || 0) + (res[1]?.rowsAffected || 0);
   } catch (err) {
     console.error('[Shipping DB] Failed to clear today shipping records:', err.message);
     throw err;
