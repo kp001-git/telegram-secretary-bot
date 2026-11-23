@@ -810,6 +810,26 @@ async function executeRich(ctx) {
   });
 }
 
+// ----------------- Upstream Active Member & Group Chat Tracking Middleware -----------------
+// Runs before all mini-games, commands, and text handlers to ensure every message,
+// command, sticker, media, and reaction from a non-bot user is recorded as an active candidate.
+bot.use(async (ctx, next) => {
+  try {
+    if (ctx.chat?.type === 'group' || ctx.chat?.type === 'supergroup') {
+      const chatId = String(ctx.chat.id);
+      trackActiveChat(chatId, ctx.chat.title || null, ctx.chat.type);
+      const user = ctx.from;
+      if (user && !user.is_bot) {
+        const name = [user.first_name, user.last_name].filter(Boolean).join(' ') || user.first_name || 'Member';
+        recordShippingCandidate(chatId, user.id, user.username || null, name);
+      }
+    }
+  } catch (err) {
+    // Non-blocking tracking
+  }
+  return next();
+});
+
 // Mount modular mini-games
 bot.use(keynesComposer);
 bot.use(quizComposer);

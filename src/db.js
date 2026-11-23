@@ -1772,6 +1772,56 @@ export async function recordNewShip(chatId, user1, user2) {
 }
 
 /**
+ * Get recent shipping pairs for a chat to avoid repeat selections.
+ */
+export async function getRecentShippingPairs(chatId, limit = 5) {
+  try {
+    const res = await db.execute({
+      sql: `
+        SELECT user1_id, user2_id
+        FROM shipping_history
+        WHERE chat_id = ?
+        ORDER BY id DESC
+        LIMIT ?
+      `,
+      args: [String(chatId), Number(limit)],
+    });
+    if (!res.rows) return [];
+    return res.rows.map((r) => ({
+      user1Id: Number(r.user1_id),
+      user2Id: Number(r.user2_id),
+    }));
+  } catch (err) {
+    console.error(`[Shipping DB] Failed to get recent shipping pairs for ${chatId}:`, err.message);
+    return [];
+  }
+}
+
+/**
+ * Clear today's shipping records across all groups in IST timezone.
+ * Returns count of deleted rows.
+ */
+export async function clearTodayShippingRecords() {
+  try {
+    const { todayKey } = getTimeUntilMidnight();
+    // shipped_at is stored in UTC (CURRENT_TIMESTAMP)
+    // Compare date converted to IST (+330 minutes) as well as raw date string
+    const res = await db.execute({
+      sql: `
+        DELETE FROM shipping_history
+        WHERE DATE(shipped_at, '+330 minutes') = ?
+           OR DATE(shipped_at) = ?
+      `,
+      args: [todayKey, todayKey],
+    });
+    return res.rowsAffected || 0;
+  } catch (err) {
+    console.error('[Shipping DB] Failed to clear today shipping records:', err.message);
+    throw err;
+  }
+}
+
+/**
  * Get recent shipping history for a chat.
  */
 export async function getShippingHistory(chatId, limit = 10) {

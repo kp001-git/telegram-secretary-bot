@@ -2,6 +2,7 @@ import { Composer } from 'grammy';
 import {
   getLatestShipRecord,
   getShippingCandidates,
+  getRecentShippingPairs,
   recordNewShip,
   getShippingHistory,
   getUserShippingStats,
@@ -113,14 +114,71 @@ shippingComposer.command('shipping', async (ctx) => {
     [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
   }
 
-  const c1 = candidates[0];
-  const c2 = candidates[1];
+  // Anti-repeat pair guard: inspect recent shipped pairs in this chat
+  const recentPairs = await getRecentShippingPairs(chatId, 5);
+
+  // Determine how many recent pairs to strictly exclude:
+  // - If >= 4 candidates: exclude pairs shipped in the last 3 rolls
+  // - If 3 candidates: exclude pair shipped in the immediate last roll
+  // - If 2 candidates: only 1 possible pair exists, so no exclusion
+  const forbiddenCount =
+    candidates.length >= 4
+      ? Math.min(3, recentPairs.length)
+      : candidates.length === 3
+      ? Math.min(1, recentPairs.length)
+      : 0;
+  const forbiddenRecent = recentPairs.slice(0, forbiddenCount);
+
+  const isPairForbidden = (id1, id2) => {
+    const s1 = String(id1);
+    const s2 = String(id2);
+    return forbiddenRecent.some((r) => {
+      const r1 = String(r.user1Id);
+      const r2 = String(r.user2Id);
+      return (s1 === r1 && s2 === r2) || (s1 === r2 && s2 === r1);
+    });
+  };
+
+  // Find first eligible non-forbidden pair from the shuffled candidates
+  let selectedPair = null;
+  for (let i = 0; i < candidates.length; i++) {
+    for (let j = i + 1; j < candidates.length; j++) {
+      const p1 = candidates[i];
+      const p2 = candidates[j];
+      if (String(p1.userId) === String(p2.userId)) continue;
+      if (!isPairForbidden(p1.userId, p2.userId)) {
+        selectedPair = [p1, p2];
+        break;
+      }
+    }
+    if (selectedPair) break;
+  }
+
+  // Safe fallback if all permutations are forbidden: pick first distinct pair
+  if (!selectedPair) {
+    for (let i = 0; i < candidates.length; i++) {
+      for (let j = i + 1; j < candidates.length; j++) {
+        if (String(candidates[i].userId) !== String(candidates[j].userId)) {
+          selectedPair = [candidates[i], candidates[j]];
+          break;
+        }
+      }
+      if (selectedPair) break;
+    }
+  }
 
   // Hard safety assertion: prevent self-pairing
-  if (String(c1.userId) === String(c2.userId)) {
-    console.error(`[Shipping] Self-shipping guard triggered for chat ${chatId}: user ${c1.userId}`);
+  if (!selectedPair || String(selectedPair[0].userId) === String(selectedPair[1].userId)) {
+    console.error(`[Shipping] Self-shipping or empty pair guard triggered for chat ${chatId}`);
     return ctx.reply('Not enough active members yet to choose a pair.');
   }
+
+  // 50% coin flip to eliminate positional ordering bias (c1 vs c2)
+  if (Math.random() < 0.5) {
+    selectedPair = [selectedPair[1], selectedPair[0]];
+  }
+
+  const [c1, c2] = selectedPair;
 
   const u1Name = c1.firstName || (c1.username ? `@${c1.username}` : 'Member');
   const u2Name = c2.firstName || (c2.username ? `@${c2.username}` : 'Member');
