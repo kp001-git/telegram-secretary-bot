@@ -421,6 +421,7 @@ export async function startWordSeekGame(ctx, length = 5) {
 export async function handleWordSeekGuess(ctx) {
   const message = ctx.message;
   if (!message || !message.text) return false;
+  if (message.from?.is_bot) return false;
 
   const chatId = String(message.chat.id);
   const session = activeWordGames.get(chatId);
@@ -680,5 +681,12 @@ wordSeekComposer.callbackQuery(/^wslb:(chat|global):(all|4|5|6)$/, async (ctx) =
       console.error('Failed to update Word Seek leaderboard view:', err.message);
     }
   }
+});
+
+// Intercept Word Seek text guesses before conversational AI or Quiet Mode filters
+wordSeekComposer.on('message:text', async (ctx, next) => {
+  const consumed = await handleWordSeekGuess(ctx);
+  if (consumed) return;
+  return next();
 });
 

@@ -22,7 +22,7 @@ import {
 import { generateResponse, botMetrics } from './llm.js';
 import { keynesComposer, dropHourlyGames, restoreActiveGamesOnStartup } from './games/keynes.js';
 import { quizComposer } from './games/quiz.js';
-import { wordSeekComposer, handleWordSeekGuess } from './games/wordseek.js';
+import { wordSeekComposer } from './games/wordseek.js';
 import { shippingComposer } from './games/shipping.js';
 import { duelComposer } from './games/duel.js';
 import {
@@ -1207,12 +1207,6 @@ async function handleIncomingMessage(ctx, isBusiness = false) {
       await handleBusinessCommand(ctx, text);
     }
     return;
-  }
-
-  // Intercept Word Seek guesses before LLM processing
-  if (!isBusiness) {
-    const isWordSeekGuess = await handleWordSeekGuess(ctx);
-    if (isWordSeekGuess) return;
   }
 
   // Intercept Imposter clue turn messages in groups or Imposter secret guesses in DMs
