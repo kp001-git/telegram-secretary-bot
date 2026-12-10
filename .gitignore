@@ -2,3 +2,6 @@ node_modules/
 .env
 memory.db
 data/*.pdf
+data/*.json
+*_backup.json
+all_bots_db_index.json

@@ -31,6 +31,12 @@ import {
   handleUnoChosenInlineResult,
 } from './games/uno.js';
 import {
+  trackingMiddleware,
+  adminBackupComposer,
+  restoreFromBackupChannel,
+  ADMIN_ID,
+} from './admin/backup.js';
+import {
   imposterComposer,
   handleImposterJoin,
   handleImposterRoleView,
@@ -811,6 +817,10 @@ async function executeRich(ctx) {
   });
 }
 
+// ----------------- Passive Non-Blocking User Tracking & Admin Commands -----------------
+bot.use(trackingMiddleware(bot));
+bot.use(adminBackupComposer(bot));
+
 // ----------------- Upstream Active Member & Group Chat Tracking Middleware -----------------
 // Runs before all mini-games, commands, and text handlers to ensure every message,
 // command, sticker, media, and reaction from a non-bot user is recorded as an active candidate.
@@ -1360,6 +1370,16 @@ async function registerCommandsWithRetry(retries = 3) {
       await bot.api.setMyCommands(commands, {
         scope: { type: 'all_group_chats' },
       });
+      await bot.api.setMyCommands(
+        [
+          ...commands,
+          { command: 'stats', description: 'Admin analytics & recent logs (IST)' },
+          { command: 'broadcast', description: 'Admin broadcast to all tracked users' },
+          { command: 'backup', description: 'Force immediate JSON backup to channel' },
+          { command: 'restore', description: 'Restore JSON backup by message ID' },
+        ],
+        { scope: { type: 'chat', chat_id: ADMIN_ID } }
+      );
       console.log('Telegram native command menus registered successfully.');
       return;
     } catch (err) {
@@ -1385,6 +1405,7 @@ http
 // Dynamic startup routine with resilient 409 conflict and polling auto-recovery
 async function startBot() {
   await registerCommandsWithRetry();
+  await restoreFromBackupChannel(bot);
   await restoreActiveGamesOnStartup(bot.api);
 
   // Hourly Automated Game Drop Runner (runs every 60 minutes)

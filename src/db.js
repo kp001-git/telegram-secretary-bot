@@ -153,6 +153,33 @@ await db.execute(`
   );
 `);
 
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS bot_user_tracking (
+    user_id INTEGER PRIMARY KEY,
+    first_name TEXT,
+    username TEXT,
+    joined_at TEXT,
+    last_active TEXT,
+    last_active_ms INTEGER DEFAULT 0,
+    total_actions INTEGER DEFAULT 0
+  );
+`);
+
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS bot_activity_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    username TEXT,
+    first_name TEXT,
+    chat_id TEXT,
+    chat_type TEXT,
+    action_type TEXT,
+    detail TEXT,
+    created_at_ms INTEGER DEFAULT 0
+  );
+`);
+
 // ----------------- Word Seek Schema & Table Migration -----------------
 
 /**
@@ -2245,6 +2272,223 @@ export async function setUnoGroupSettings(chatId, { mode, joinOpen, turnTimeout 
     console.error(`[Uno DB] Failed to save settings for ${chatId}:`, err.message);
     return null;
   }
+}
+
+// ----------------- Admin Analytics & Backup/Restore Helpers -----------------
+
+export async function upsertTrackedUser(user) {
+  try {
+    await db.execute({
+      sql: `
+        INSERT INTO bot_user_tracking (user_id, first_name, username, joined_at, last_active, last_active_ms, total_actions)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET
+          first_name = excluded.first_name,
+          username = excluded.username,
+          last_active = excluded.last_active,
+          last_active_ms = excluded.last_active_ms,
+          total_actions = excluded.total_actions
+      `,
+      args: [
+        Number(user.user_id),
+        user.first_name || 'User',
+        user.username || null,
+        user.joined_at,
+        user.last_active,
+        Number(user.last_active_ms || Date.now()),
+        Number(user.total_actions || 1),
+      ],
+    });
+  } catch (err) {
+    console.error('[Tracking DB] Failed to upsert tracked user:', err.message);
+  }
+}
+
+export async function insertActivityLog(entry) {
+  try {
+    await db.execute({
+      sql: `
+        INSERT INTO bot_activity_logs (timestamp, user_id, username, first_name, chat_id, chat_type, action_type, detail, created_at_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      args: [
+        entry.timestamp,
+        Number(entry.user_id),
+        entry.username || null,
+        entry.first_name || 'User',
+        entry.chat_id ? String(entry.chat_id) : null,
+        entry.chat_type || null,
+        entry.action_type || 'text',
+        entry.detail || '',
+        Number(entry.created_at_ms || Date.now()),
+      ],
+    });
+
+    // Keep latest 1000 logs in Turso
+    await db.execute(`
+      DELETE FROM bot_activity_logs
+      WHERE id NOT IN (
+        SELECT id FROM bot_activity_logs ORDER BY id DESC LIMIT 1000
+      )
+    `);
+  } catch (err) {
+    console.error('[Tracking DB] Failed to insert activity log:', err.message);
+  }
+}
+
+export async function loadAllTrackedUsers() {
+  try {
+    const res = await db.execute('SELECT user_id, first_name, username, joined_at, last_active, last_active_ms, total_actions FROM bot_user_tracking');
+    return (res.rows || []).map((r) => ({
+      user_id: Number(r.user_id),
+      first_name: r.first_name || 'User',
+      username: r.username || null,
+      joined_at: r.joined_at || '',
+      last_active: r.last_active || '',
+      last_active_ms: Number(r.last_active_ms || 0),
+      total_actions: Number(r.total_actions || 0),
+    }));
+  } catch (err) {
+    console.error('[Tracking DB] Failed to load tracked users:', err.message);
+    return [];
+  }
+}
+
+export async function loadRecentActivityLogs(limit = 1000) {
+  try {
+    const res = await db.execute({
+      sql: `
+        SELECT timestamp, user_id, username, first_name, chat_id, chat_type, action_type, detail, created_at_ms
+        FROM bot_activity_logs
+        ORDER BY id DESC
+        LIMIT ?
+      `,
+      args: [Number(limit)],
+    });
+    return (res.rows || []).reverse().map((r) => ({
+      timestamp: r.timestamp || '',
+      user_id: Number(r.user_id),
+      username: r.username || null,
+      first_name: r.first_name || 'User',
+      chat_id: r.chat_id || null,
+      chat_type: r.chat_type || null,
+      action_type: r.action_type || 'text',
+      detail: r.detail || '',
+      created_at_ms: Number(r.created_at_ms || 0),
+    }));
+  } catch (err) {
+    console.error('[Tracking DB] Failed to load activity logs:', err.message);
+    return [];
+  }
+}
+
+export async function getKaelAnalyticsSummary() {
+  const safeScalar = async (sql) => {
+    try {
+      const res = await db.execute(sql);
+      return Number(res.rows?.[0]?.val || 0);
+    } catch {
+      return 0;
+    }
+  };
+
+  const [
+    totalBits,
+    economyUsers,
+    unoGames,
+    wordSeekWins,
+    keynesWins,
+    quizWins,
+    shippingRolls,
+    dailyCouples,
+  ] = await Promise.all([
+    safeScalar('SELECT COALESCE(SUM(bits), 0) as val FROM user_economy'),
+    safeScalar('SELECT COUNT(*) as val FROM user_economy'),
+    safeScalar('SELECT COALESCE(SUM(wins), 0) as val FROM uno_stats'),
+    safeScalar('SELECT COALESCE(SUM(wins), 0) as val FROM word_seek_stats'),
+    safeScalar('SELECT COALESCE(SUM(wins), 0) as val FROM keynes_leaderboard'),
+    safeScalar('SELECT COALESCE(SUM(wins), 0) as val FROM quiz_leaderboard'),
+    safeScalar('SELECT COUNT(*) as val FROM shipping_history'),
+    safeScalar('SELECT COUNT(*) as val FROM shipping_daily'),
+  ]);
+
+  return {
+    totalBits,
+    economyUsers,
+    unoGames,
+    wordSeekWins,
+    keynesWins,
+    quizWins,
+    shippingRolls,
+    dailyCouples,
+  };
+}
+
+const BACKUP_TABLES = [
+  'user_economy',
+  'uno_stats',
+  'uno_notify_subs',
+  'uno_group_settings',
+  'word_seek_stats',
+  'keynes_leaderboard',
+  'keynes_group_stats',
+  'keynes_active_chats',
+  'quiz_leaderboard',
+  'quiz_group_stats',
+  'imposter_stats',
+  'shipping_candidates',
+  'shipping_history',
+  'shipping_daily',
+  'shipping_user_stats',
+  'chat_mute_settings',
+  'chat_settings',
+];
+
+export async function exportTursoTablesForBackup() {
+  const dump = {};
+  for (const table of BACKUP_TABLES) {
+    try {
+      const res = await db.execute(`SELECT * FROM ${table}`);
+      dump[table] = res.rows || [];
+    } catch (err) {
+      dump[table] = [];
+    }
+  }
+  return dump;
+}
+
+export async function restoreTursoTablesFromBackup(tursoTables, overwrite = false) {
+  if (!tursoTables || typeof tursoTables !== 'object') return 0;
+  let restoredRows = 0;
+
+  for (const table of BACKUP_TABLES) {
+    const rows = tursoTables[table];
+    if (!Array.isArray(rows) || rows.length === 0) continue;
+
+    const cols = Object.keys(rows[0]);
+    if (cols.length === 0) continue;
+
+    const placeholders = cols.map(() => '?').join(', ');
+    const verb = overwrite ? 'INSERT OR REPLACE' : 'INSERT OR IGNORE';
+    const sql = `${verb} INTO ${table} (${cols.join(', ')}) VALUES (${placeholders})`;
+
+    // Batch in chunks of 50
+    for (let i = 0; i < rows.length; i += 50) {
+      const chunk = rows.slice(i, i + 50);
+      const statements = chunk.map((row) => ({
+        sql,
+        args: cols.map((c) => (row[c] === undefined ? null : row[c])),
+      }));
+      try {
+        await db.batch(statements, 'write');
+        restoredRows += chunk.length;
+      } catch (err) {
+        console.warn(`[Restore DB] Partial error restoring table ${table}:`, err.message);
+      }
+    }
+  }
+
+  return restoredRows;
 }
 
 
