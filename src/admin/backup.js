@@ -210,24 +210,19 @@ export async function runBackupNow(bot) {
     const backupFilename = `${botUsername}_backup.json`;
     const backupBuffer = Buffer.from(JSON.stringify(payload, null, 2), 'utf8');
 
-    // 1. Inspect channel pinned message for master index
-    const chat = await bot.api.getChat(BACKUP_CHANNEL_ID);
-    let indexData = {};
-    let oldIndexMessageId = null;
-
-    if (chat?.pinned_message) {
-      const pinned = chat.pinned_message;
-      if (pinned.document?.file_name === MASTER_INDEX_FILENAME && pinned.document?.file_id) {
-        oldIndexMessageId = pinned.message_id;
-        try {
-          const parsed = await downloadTelegramFileJson(bot.api, pinned.document.file_id);
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            indexData = parsed;
-          }
-        } catch (err) {
-          console.warn('[Backup] Could not parse existing master index, starting fresh map:', err.message);
+    // 1. Inspect channel pinned message for master index to find this bot's previous backup
+    let oldBotMessageId = null;
+    try {
+      const initialChat = await bot.api.getChat(BACKUP_CHANNEL_ID);
+      const initialPinned = initialChat?.pinned_message;
+      if (initialPinned?.document?.file_name === MASTER_INDEX_FILENAME && initialPinned.document?.file_id) {
+        const initialIndex = await downloadTelegramFileJson(bot.api, initialPinned.document.file_id);
+        if (initialIndex && typeof initialIndex === 'object' && !Array.isArray(initialIndex)) {
+          oldBotMessageId = initialIndex[botUsername]?.message_id || null;
         }
       }
+    } catch (err) {
+      console.warn('[Backup] Could not inspect initial master index:', err.message);
     }
 
     // 2. Upload this bot's backup JSON document
@@ -244,19 +239,36 @@ export async function runBackupNow(bot) {
     const newBackupFileId = newBackupMsg.document?.file_id;
 
     // 3. Delete ONLY this bot's previous backup message if recorded in the index
-    const oldBotEntry = indexData[botUsername];
-    if (oldBotEntry?.message_id && oldBotEntry.message_id !== newBackupMsgId) {
-      await bot.api.deleteMessage(BACKUP_CHANNEL_ID, oldBotEntry.message_id).catch(() => {});
+    if (oldBotMessageId && oldBotMessageId !== newBackupMsgId) {
+      await bot.api.deleteMessage(BACKUP_CHANNEL_ID, oldBotMessageId).catch(() => {});
     }
 
-    // 4. Update this bot's entry while preserving all other bots' entries untouched
+    // 4. Re-fetch chat.pinned_message right before writing all_bots_db_index.json
+    // so concurrent updates from other bots sharing BACKUP_CHANNEL_ID are never overwritten
+    let indexData = {};
+    let oldIndexMessageId = null;
+    try {
+      const freshChat = await bot.api.getChat(BACKUP_CHANNEL_ID);
+      const freshPinned = freshChat?.pinned_message;
+      if (freshPinned?.document?.file_name === MASTER_INDEX_FILENAME && freshPinned.document?.file_id) {
+        oldIndexMessageId = freshPinned.message_id;
+        const parsed = await downloadTelegramFileJson(bot.api, freshPinned.document.file_id);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          indexData = parsed;
+        }
+      }
+    } catch (err) {
+      console.warn('[Backup] Could not re-fetch master index before write, using fresh map:', err.message);
+    }
+
+    // 5. Update this bot's entry while preserving all other bots' entries untouched
     indexData[botUsername] = {
       message_id: newBackupMsgId,
       file_id: newBackupFileId,
       updated_at_ist: exportedAt,
     };
 
-    // 5. Upload new master index, pin it silently, and delete the old index message
+    // 6. Upload new master index, pin it silently, and delete the old index message
     const indexBuffer = Buffer.from(JSON.stringify(indexData, null, 2), 'utf8');
     const newIndexMsg = await bot.api.sendDocument(
       BACKUP_CHANNEL_ID,
@@ -407,9 +419,29 @@ function classifyUpdateAction(ctx) {
 export function trackingMiddleware(bot) {
   return async (ctx, next) => {
     try {
+      // 1. Immediately ignore channel posts & edited channel posts
+      if (
+        ctx.channelPost ||
+        ctx.editedChannelPost ||
+        ctx.update?.channel_post ||
+        ctx.update?.edited_channel_post
+      ) {
+        return next();
+      }
+
+      // 2. Immediately ignore any update originating from BACKUP_CHANNEL_ID
+      const chatIdStr = ctx.chat?.id ? String(ctx.chat.id) : null;
+      if (chatIdStr === BACKUP_CHANNEL_ID) {
+        return next();
+      }
+
+      // 3. Immediately ignore updates with no user or from bots
       const user = ctx.from;
-      if (user && !user.is_bot) {
-        const now = new Date();
+      if (!user || user.is_bot) {
+        return next();
+      }
+
+      const now = new Date();
         const nowMs = now.getTime();
         const nowIst = formatIST(now);
         const uid = Number(user.id);
@@ -453,7 +485,6 @@ export function trackingMiddleware(bot) {
         ]).catch(() => {});
 
         scheduleDebouncedBackup(bot);
-      }
     } catch (err) {
       // Never block downstream handlers on tracking error
     }
