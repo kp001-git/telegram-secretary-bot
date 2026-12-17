@@ -180,6 +180,17 @@ await db.execute(`
   );
 `);
 
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS daily_poll_settings (
+    chat_id TEXT PRIMARY KEY,
+    enabled INTEGER DEFAULT 1,
+    drop_time TEXT DEFAULT '21:00',
+    last_sent_date TEXT,
+    last_poll_message_id INTEGER,
+    updated_at TEXT
+  );
+`);
+
 // ----------------- Word Seek Schema & Table Migration -----------------
 
 /**
@@ -2442,6 +2453,7 @@ const BACKUP_TABLES = [
   'shipping_user_stats',
   'chat_mute_settings',
   'chat_settings',
+  'daily_poll_settings',
 ];
 
 export async function exportTursoTablesForBackup() {
@@ -2489,6 +2501,126 @@ export async function restoreTursoTablesFromBackup(tursoTables, overwrite = fals
   }
 
   return restoredRows;
+}
+
+// ----------------- Daily Poll Settings Helpers -----------------
+
+export async function getDailyPollSettings(chatId) {
+  const idStr = String(chatId);
+  try {
+    const res = await db.execute({
+      sql: 'SELECT chat_id, enabled, drop_time, last_sent_date, last_poll_message_id, updated_at FROM daily_poll_settings WHERE chat_id = ?',
+      args: [idStr],
+    });
+    if (res.rows && res.rows.length > 0) {
+      const r = res.rows[0];
+      return {
+        chat_id: String(r.chat_id),
+        enabled: Number(r.enabled ?? 1),
+        drop_time: r.drop_time || '21:00',
+        last_sent_date: r.last_sent_date || null,
+        last_poll_message_id: r.last_poll_message_id ? Number(r.last_poll_message_id) : null,
+        updated_at: r.updated_at || null,
+      };
+    }
+    return {
+      chat_id: idStr,
+      enabled: 1,
+      drop_time: '21:00',
+      last_sent_date: null,
+      last_poll_message_id: null,
+      updated_at: null,
+    };
+  } catch (err) {
+    console.error(`[DailyPoll DB] Failed to get settings for ${idStr}:`, err.message);
+    return {
+      chat_id: idStr,
+      enabled: 1,
+      drop_time: '21:00',
+      last_sent_date: null,
+      last_poll_message_id: null,
+      updated_at: null,
+    };
+  }
+}
+
+export async function upsertDailyPollSettings(chatId, { enabled, drop_time } = {}) {
+  const idStr = String(chatId);
+  const current = await getDailyPollSettings(idStr);
+  const nextEnabled = enabled !== undefined ? (enabled ? 1 : 0) : current.enabled;
+  const nextDropTime = drop_time !== undefined ? String(drop_time) : current.drop_time;
+  const nowIso = new Date().toISOString();
+
+  try {
+    await db.execute({
+      sql: `
+        INSERT INTO daily_poll_settings (chat_id, enabled, drop_time, last_sent_date, last_poll_message_id, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(chat_id) DO UPDATE SET
+          enabled = excluded.enabled,
+          drop_time = excluded.drop_time,
+          updated_at = excluded.updated_at
+      `,
+      args: [
+        idStr,
+        nextEnabled,
+        nextDropTime,
+        current.last_sent_date,
+        current.last_poll_message_id,
+        nowIso,
+      ],
+    });
+    return {
+      chat_id: idStr,
+      enabled: nextEnabled,
+      drop_time: nextDropTime,
+      last_sent_date: current.last_sent_date,
+      last_poll_message_id: current.last_poll_message_id,
+      updated_at: nowIso,
+    };
+  } catch (err) {
+    console.error(`[DailyPoll DB] Failed to upsert settings for ${idStr}:`, err.message);
+    throw err;
+  }
+}
+
+export async function markDailyPollSent(chatId, istDate, messageId) {
+  const idStr = String(chatId);
+  const nowIso = new Date().toISOString();
+  try {
+    await db.execute({
+      sql: `
+        INSERT INTO daily_poll_settings (chat_id, enabled, drop_time, last_sent_date, last_poll_message_id, updated_at)
+        VALUES (?, 1, '21:00', ?, ?, ?)
+        ON CONFLICT(chat_id) DO UPDATE SET
+          last_sent_date = excluded.last_sent_date,
+          last_poll_message_id = excluded.last_poll_message_id,
+          updated_at = excluded.updated_at
+      `,
+      args: [idStr, String(istDate), messageId ? Number(messageId) : null, nowIso],
+    });
+  } catch (err) {
+    console.error(`[DailyPoll DB] Failed to mark poll sent for ${idStr}:`, err.message);
+  }
+}
+
+export async function getAllEnabledDailyPolls() {
+  try {
+    const res = await db.execute(
+      'SELECT chat_id, enabled, drop_time, last_sent_date, last_poll_message_id, updated_at FROM daily_poll_settings WHERE enabled = 1'
+    );
+    return (res.rows || []).map((r) => ({
+      chat_id: String(r.chat_id),
+      enabled: Number(r.enabled ?? 1),
+      drop_time: r.drop_time || '21:00',
+      last_sent_date: r.last_sent_date || null,
+      last_poll_message_id: r.last_poll_message_id ? Number(r.last_poll_message_id) : null,
+      updated_at: r.updated_at || null,
+    }));
+  } catch (err) {
+    console.error('[DailyPoll DB] Failed to fetch enabled daily polls:', err.message);
+    return [];
+  }
 }
 
 

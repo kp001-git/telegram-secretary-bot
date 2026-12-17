@@ -36,6 +36,7 @@ import {
   restoreFromBackupChannel,
   ADMIN_ID,
 } from './admin/backup.js';
+import { dailyPollComposer, startDailyPollScheduler } from './features/dailyPoll.js';
 import {
   imposterComposer,
   handleImposterJoin,
@@ -345,6 +346,9 @@ async function executeHelp(ctx) {
     '• /daily ── Claim 24-hour bonus',
     '',
     '<b>ADMIN CONTROLS</b>',
+    '• /dailypoll ── Configure daily Rate Today poll (Admin)',
+    '• /polltime &lt;time&gt; ── Set daily poll drop time in IST (Admin)',
+    '• /polltoggle ── Toggle daily poll on/off (Admin)',
     '• /toggle [duration] ── Pause or resume auto-responses',
     '• /togglekeynes ── Toggle hourly Keynesian drops on/off',
     '• /clear ── Reset conversation context',
@@ -849,6 +853,7 @@ bot.use(imposterComposer);
 bot.use(shippingComposer);
 bot.use(duelComposer);
 bot.use(unoComposer);
+bot.use(dailyPollComposer);
 
 // Inline Query & ChosenInlineResult Handlers for UNO
 bot.on('inline_query', handleUnoInlineQuery);
@@ -1355,6 +1360,9 @@ async function registerCommandsWithRetry(retries = 3) {
         { command: 'mystats', description: 'Your shipping stats' },
         { command: 'toggle', description: 'Toggle quiet mode (e.g. /toggle 15m, /toggle 2h)' },
         { command: 'togglekeynes', description: 'Toggle hourly Keynesian drops on/off' },
+        { command: 'dailypoll', description: 'Configure daily Rate Today poll (Admin)' },
+        { command: 'polltime', description: 'Set daily poll drop time in IST (Admin)' },
+        { command: 'polltoggle', description: 'Toggle daily poll on/off (Admin)' },
         { command: 'clear', description: 'Wipe chat memory context (Admin)' },
       ];
 
@@ -1407,6 +1415,7 @@ async function startBot() {
   await registerCommandsWithRetry();
   await restoreFromBackupChannel(bot);
   await restoreActiveGamesOnStartup(bot.api);
+  startDailyPollScheduler(bot);
 
   // Hourly Automated Game Drop Runner (runs every 60 minutes)
   setInterval(() => {
