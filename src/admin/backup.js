@@ -14,7 +14,7 @@ export const ADMIN_ID = Number(process.env.ADMIN_ID || 8082384129);
 export const BACKUP_CHANNEL_ID = String(process.env.BACKUP_CHANNEL_ID || '-1004221944434');
 const MASTER_INDEX_FILENAME = 'all_bots_db_index.json';
 const MAX_ACTIVITY_LOGS = 1000;
-const DEBOUNCE_DELAY_MS = 5000;
+const DEBOUNCE_DELAY_MS = 300_000; // 5 minutes (preserves Render bandwidth)
 
 // In-memory analytics store
 export const analyticsState = {
@@ -418,28 +418,39 @@ function classifyUpdateAction(ctx) {
  */
 export function trackingMiddleware(bot) {
   return async (ctx, next) => {
+    // 1. Immediately ignore channel posts, edited channel posts, and channel chats
+    if (
+      ctx.channelPost ||
+      ctx.editedChannelPost ||
+      ctx.update?.channel_post ||
+      ctx.update?.edited_channel_post ||
+      ctx.chat?.type === 'channel'
+    ) {
+      await next();
+      return;
+    }
+
+    // 2. Immediately ignore any update originating from BACKUP_CHANNEL_ID
+    const chatIdStr = ctx.chat?.id ? String(ctx.chat.id) : null;
+    if (chatIdStr === String(BACKUP_CHANNEL_ID)) {
+      await next();
+      return;
+    }
+
+    // 3. Immediately ignore pin service notifications
+    if (ctx.message?.pinned_message || ctx.update?.message?.pinned_message) {
+      await next();
+      return;
+    }
+
+    // 4. Immediately ignore updates with no user or from bots
+    const user = ctx.from;
+    if (!user || user.is_bot) {
+      await next();
+      return;
+    }
+
     try {
-      // 1. Immediately ignore channel posts & edited channel posts
-      if (
-        ctx.channelPost ||
-        ctx.editedChannelPost ||
-        ctx.update?.channel_post ||
-        ctx.update?.edited_channel_post
-      ) {
-        return next();
-      }
-
-      // 2. Immediately ignore any update originating from BACKUP_CHANNEL_ID
-      const chatIdStr = ctx.chat?.id ? String(ctx.chat.id) : null;
-      if (chatIdStr === BACKUP_CHANNEL_ID) {
-        return next();
-      }
-
-      // 3. Immediately ignore updates with no user or from bots
-      const user = ctx.from;
-      if (!user || user.is_bot) {
-        return next();
-      }
 
       const now = new Date();
         const nowMs = now.getTime();
