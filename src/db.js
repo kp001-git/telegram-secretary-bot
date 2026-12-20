@@ -3140,6 +3140,22 @@ export async function getPartnerLinkedProfiles() {
   }
 }
 
+export async function getProfilesLinkedToPartner(partnerId) {
+  const pid = String(partnerId);
+  try {
+    const res = await db.execute({
+      sql: 'SELECT user_id FROM cycle_profiles WHERE partner_id = ?',
+      args: [pid],
+    });
+    return (res.rows || []).map((r) => ({
+      user_id: String(r.user_id),
+    }));
+  } catch (err) {
+    console.error(`[Cycle DB] getProfilesLinkedToPartner error for ${pid}:`, err.message);
+    return [];
+  }
+}
+
 
 
 

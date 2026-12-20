@@ -17,6 +17,7 @@ import {
   unlinkCyclePartner,
   markPartnerReminderSent,
   getPartnerLinkedProfiles,
+  getProfilesLinkedToPartner,
 } from '../db.js';
 import { scheduleDebouncedBackup } from '../admin/backup.js';
 
@@ -425,47 +426,48 @@ function renderRemindersMenu(profile) {
   return { text, keyboard };
 }
 
-function renderPartnerMenu(profile) {
+async function renderPartnerMenu(profile) {
   const isLinked = Boolean(profile.partner_id);
   const alertsOn = Boolean(profile.partner_alerts_enabled);
   const daysBefore = Number(profile.reminder_days_before ?? 2);
+  const linkedAsPartner = await getProfilesLinkedToPartner(profile.user_id);
+
+  const lines = ['<b>Partner Link</b>', '─────────────────────────────'];
+  const keyboard = new InlineKeyboard();
 
   if (!isLinked) {
-    const text = [
-      '<b>Partner Link</b>',
-      '─────────────────────────────',
+    lines.push(
       'Link a partner to send them gentle heads-up reminders before your estimated start date.',
       '',
-      '<i>They will never see your history, flow, or symptom logs.</i>',
-    ].join('\n');
-
-    const keyboard = new InlineKeyboard()
-      .text('🔗 Generate Invite Link', 'cycle:partner:invite')
+      '<i>They will never see your history, flow, or symptom logs.</i>'
+    );
+    keyboard.text('🔗 Generate Invite Link', 'cycle:partner:invite').row();
+  } else {
+    lines.push(
+      '<b>Status:</b> Linked (Yes)',
+      `<b>Partner Alerts:</b> ${alertsOn ? 'On' : 'Off'}`,
+      `<b>Heads-up timing:</b> ${daysBefore} ${daysBefore === 1 ? 'day' : 'days'} before (at ${profile.reminder_time || '09:00'} IST)`,
+      '',
+      '<i>Your partner only receives a brief heads-up message and never sees your private logs.</i>'
+    );
+    keyboard
+      .text(alertsOn ? '🔔 Turn Partner Alerts Off' : '🔕 Turn Partner Alerts On', 'cycle:partner:toggle')
       .row()
-      .text('« Back', 'cycle:home');
-
-    return { text, keyboard };
+      .text('🔗 New Invite Link', 'cycle:partner:invite')
+      .text('🔌 Unlink Partner', 'cycle:partner:unlink')
+      .row();
   }
 
-  const text = [
-    '<b>Partner Link</b>',
-    '─────────────────────────────',
-    '<b>Status:</b> Linked (Yes)',
-    `<b>Partner Alerts:</b> ${alertsOn ? 'On' : 'Off'}`,
-    `<b>Heads-up timing:</b> ${daysBefore} ${daysBefore === 1 ? 'day' : 'days'} before (at ${profile.reminder_time || '09:00'} IST)`,
-    '',
-    '<i>Your partner only receives a brief heads-up message and never sees your private logs.</i>',
-  ].join('\n');
+  if (linkedAsPartner.length > 0) {
+    lines.push('', 'You are linked as a partner to receive gentle heads-up reminders.');
+    for (const owner of linkedAsPartner) {
+      keyboard.text('🔌 Unlink (Partner)', `cycle:partner:partner_unlink:${owner.user_id}`).row();
+    }
+  }
 
-  const keyboard = new InlineKeyboard()
-    .text(alertsOn ? '🔔 Turn Partner Alerts Off' : '🔕 Turn Partner Alerts On', 'cycle:partner:toggle')
-    .row()
-    .text('🔗 New Invite Link', 'cycle:partner:invite')
-    .text('🔌 Unlink Partner', 'cycle:partner:unlink')
-    .row()
-    .text('« Back', 'cycle:home');
+  keyboard.text('« Back', 'cycle:home');
 
-  return { text, keyboard };
+  return { text: lines.join('\n'), keyboard };
 }
 
 /**
@@ -864,7 +866,7 @@ export function registerCycleTracker(bot) {
     if (action === 'partner:menu') {
       await ctx.answerCallbackQuery();
       const profile = await getOrCreateCycleProfile(userId);
-      return editPanel(ctx, renderPartnerMenu(profile));
+      return editPanel(ctx, await renderPartnerMenu(profile));
     }
 
     if (action === 'partner:invite') {
@@ -902,7 +904,7 @@ export function registerCycleTracker(bot) {
       await ctx.answerCallbackQuery({
         text: updated.partner_alerts_enabled ? 'Partner alerts turned On.' : 'Partner alerts turned Off.',
       });
-      return editPanel(ctx, renderPartnerMenu(updated));
+      return editPanel(ctx, await renderPartnerMenu(updated));
     }
 
     if (action === 'partner:unlink') {
@@ -915,7 +917,7 @@ export function registerCycleTracker(bot) {
       if (oldPartnerId) {
         await bot.api.sendMessage(Number(oldPartnerId), 'Your partner link for cycle heads-up reminders has been unlinked.').catch(() => {});
       }
-      return editPanel(ctx, renderPartnerMenu(updated));
+      return editPanel(ctx, await renderPartnerMenu(updated));
     }
 
     if (action.startsWith('partner:accept:')) {
@@ -1084,7 +1086,12 @@ export function startCycleReminderScheduler(bot) {
           const dayWord = daysBefore === 1 ? 'day' : 'days';
           const partnerMsg = `Heads up: expected in about ${daysBefore} ${dayWord} (around ${formattedDate}). Might be a good time to check in or keep some favorite snacks handy.`;
 
-          await bot.api.sendMessage(Number(row.partner_id), partnerMsg);
+          await bot.api.sendMessage(Number(row.partner_id), partnerMsg, {
+            reply_markup: new InlineKeyboard().text(
+              '🔌 Stop Alerts / Unlink',
+              `cycle:partner:partner_unlink:${row.user_id}`
+            ),
+          });
           await markPartnerReminderSent(row.user_id, today);
         } catch (err) {
           console.warn(`[cyclePartnerReminder] Failed for owner ${row.user_id}:`, err.message);
