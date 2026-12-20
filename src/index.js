@@ -37,6 +37,7 @@ import {
   ADMIN_ID,
 } from './admin/backup.js';
 import { dailyPollComposer, startDailyPollScheduler } from './features/dailyPoll.js';
+import { registerCycleTracker } from './features/cycleTracker.js';
 import {
   imposterComposer,
   handleImposterJoin,
@@ -854,6 +855,7 @@ bot.use(shippingComposer);
 bot.use(duelComposer);
 bot.use(unoComposer);
 bot.use(dailyPollComposer);
+registerCycleTracker(bot);
 
 // Inline Query & ChosenInlineResult Handlers for UNO
 bot.on('inline_query', handleUnoInlineQuery);
@@ -1366,10 +1368,15 @@ async function registerCommandsWithRetry(retries = 3) {
         { command: 'clear', description: 'Wipe chat memory context (Admin)' },
       ];
 
+      const privateCommands = [
+        ...commands,
+        { command: 'cycle', description: 'Private menstrual cycle tracker (DM only)' },
+      ];
+
       await bot.api.setMyCommands(commands, {
         scope: { type: 'default' },
       });
-      await bot.api.setMyCommands(commands, {
+      await bot.api.setMyCommands(privateCommands, {
         scope: { type: 'all_private_chats' },
       });
       await bot.api.setMyCommands(commands, {
@@ -1380,7 +1387,7 @@ async function registerCommandsWithRetry(retries = 3) {
       });
       await bot.api.setMyCommands(
         [
-          ...commands,
+          ...privateCommands,
           { command: 'stats', description: 'Admin analytics & recent logs (IST)' },
           { command: 'broadcast', description: 'Admin broadcast to all tracked users' },
           { command: 'backup', description: 'Force immediate JSON backup to channel' },

@@ -191,6 +191,41 @@ await db.execute(`
   );
 `);
 
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS cycle_profiles (
+    user_id TEXT PRIMARY KEY,
+    avg_cycle_length INTEGER DEFAULT 28,
+    avg_period_length INTEGER DEFAULT 5,
+    reminder_enabled INTEGER DEFAULT 1,
+    reminder_days_before INTEGER DEFAULT 2,
+    reminder_time TEXT DEFAULT '09:00',
+    updated_at TEXT
+  );
+`);
+
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS cycle_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    start_date TEXT NOT NULL,
+    end_date TEXT,
+    flow_level TEXT,
+    notes TEXT,
+    created_at TEXT
+  );
+`);
+
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS cycle_symptoms (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    log_date TEXT NOT NULL,
+    mood TEXT,
+    symptoms TEXT,
+    UNIQUE(user_id, log_date)
+  );
+`);
+
 // ----------------- Word Seek Schema & Table Migration -----------------
 
 /**
@@ -2454,6 +2489,9 @@ const BACKUP_TABLES = [
   'chat_mute_settings',
   'chat_settings',
   'daily_poll_settings',
+  'cycle_profiles',
+  'cycle_logs',
+  'cycle_symptoms',
 ];
 
 export async function exportTursoTablesForBackup() {
@@ -2621,6 +2659,247 @@ export async function getAllEnabledDailyPolls() {
     console.error('[DailyPoll DB] Failed to fetch enabled daily polls:', err.message);
     return [];
   }
+}
+
+// ----------------- Cycle Tracker Helpers -----------------
+
+function cycleDaysBetween(startYmd, endYmd) {
+  const [sy, sm, sd] = String(startYmd).split('-').map(Number);
+  const [ey, em, ed] = String(endYmd).split('-').map(Number);
+  const sMs = Date.UTC(sy, sm - 1, sd);
+  const eMs = Date.UTC(ey, em - 1, ed);
+  return Math.round((eMs - sMs) / 86400000);
+}
+
+export async function getOrCreateCycleProfile(userId) {
+  const uid = String(userId);
+  try {
+    const res = await db.execute({
+      sql: 'SELECT * FROM cycle_profiles WHERE user_id = ?',
+      args: [uid],
+    });
+    if (res.rows && res.rows.length > 0) {
+      const r = res.rows[0];
+      return {
+        user_id: String(r.user_id),
+        avg_cycle_length: Number(r.avg_cycle_length || 28),
+        avg_period_length: Number(r.avg_period_length || 5),
+        reminder_enabled: Number(r.reminder_enabled ?? 1),
+        reminder_days_before: Number(r.reminder_days_before ?? 2),
+        reminder_time: r.reminder_time || '09:00',
+        updated_at: r.updated_at || null,
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    await db.execute({
+      sql: `
+        INSERT INTO cycle_profiles (user_id, avg_cycle_length, avg_period_length, reminder_enabled, reminder_days_before, reminder_time, updated_at)
+        VALUES (?, 28, 5, 1, 2, '09:00', ?)
+        ON CONFLICT(user_id) DO NOTHING
+      `,
+      args: [uid, nowIso],
+    });
+    return {
+      user_id: uid,
+      avg_cycle_length: 28,
+      avg_period_length: 5,
+      reminder_enabled: 1,
+      reminder_days_before: 2,
+      reminder_time: '09:00',
+      updated_at: nowIso,
+    };
+  } catch (err) {
+    console.error(`[Cycle DB] getOrCreateCycleProfile error for ${uid}:`, err.message);
+    return {
+      user_id: uid,
+      avg_cycle_length: 28,
+      avg_period_length: 5,
+      reminder_enabled: 1,
+      reminder_days_before: 2,
+      reminder_time: '09:00',
+      updated_at: null,
+    };
+  }
+}
+
+export async function updateCycleProfile(userId, fields = {}) {
+  const uid = String(userId);
+  const current = await getOrCreateCycleProfile(uid);
+  const next = {
+    avg_cycle_length: fields.avg_cycle_length !== undefined ? Number(fields.avg_cycle_length) : current.avg_cycle_length,
+    avg_period_length: fields.avg_period_length !== undefined ? Number(fields.avg_period_length) : current.avg_period_length,
+    reminder_enabled: fields.reminder_enabled !== undefined ? (fields.reminder_enabled ? 1 : 0) : current.reminder_enabled,
+    reminder_days_before: fields.reminder_days_before !== undefined ? Number(fields.reminder_days_before) : current.reminder_days_before,
+    reminder_time: fields.reminder_time !== undefined ? String(fields.reminder_time) : current.reminder_time,
+    updated_at: new Date().toISOString(),
+  };
+
+  await db.execute({
+    sql: `
+      INSERT INTO cycle_profiles (user_id, avg_cycle_length, avg_period_length, reminder_enabled, reminder_days_before, reminder_time, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET
+        avg_cycle_length = excluded.avg_cycle_length,
+        avg_period_length = excluded.avg_period_length,
+        reminder_enabled = excluded.reminder_enabled,
+        reminder_days_before = excluded.reminder_days_before,
+        reminder_time = excluded.reminder_time,
+        updated_at = excluded.updated_at
+    `,
+    args: [
+      uid,
+      next.avg_cycle_length,
+      next.avg_period_length,
+      next.reminder_enabled,
+      next.reminder_days_before,
+      next.reminder_time,
+      next.updated_at,
+    ],
+  });
+
+  return { user_id: uid, ...next };
+}
+
+export async function getActiveCycleLog(userId) {
+  const uid = String(userId);
+  try {
+    const res = await db.execute({
+      sql: 'SELECT * FROM cycle_logs WHERE user_id = ? AND end_date IS NULL ORDER BY start_date DESC, id DESC LIMIT 1',
+      args: [uid],
+    });
+    if (res.rows && res.rows.length > 0) {
+      return res.rows[0];
+    }
+    return null;
+  } catch (err) {
+    console.error(`[Cycle DB] getActiveCycleLog error for ${uid}:`, err.message);
+    return null;
+  }
+}
+
+export async function getRecentCycleLogs(userId, limit = 6) {
+  const uid = String(userId);
+  try {
+    const res = await db.execute({
+      sql: 'SELECT * FROM cycle_logs WHERE user_id = ? ORDER BY start_date DESC, id DESC LIMIT ?',
+      args: [uid, Number(limit)],
+    });
+    return res.rows || [];
+  } catch (err) {
+    console.error(`[Cycle DB] getRecentCycleLogs error for ${uid}:`, err.message);
+    return [];
+  }
+}
+
+export async function recalculateCycleAverages(userId) {
+  const uid = String(userId);
+  const logs = await getRecentCycleLogs(uid, 7);
+
+  // Compute cycle lengths from consecutive start_date values (ignore outliers outside 21-45 days)
+  const validCycleGaps = [];
+  for (let i = 0; i < logs.length - 1 && validCycleGaps.length < 6; i++) {
+    const newerStart = logs[i].start_date;
+    const olderStart = logs[i + 1].start_date;
+    if (!newerStart || !olderStart) continue;
+    const gap = cycleDaysBetween(olderStart, newerStart);
+    if (gap >= 21 && gap <= 45) {
+      validCycleGaps.push(gap);
+    }
+  }
+
+  const avgCycleLength =
+    validCycleGaps.length > 0
+      ? Math.round(validCycleGaps.reduce((sum, v) => sum + v, 0) / validCycleGaps.length)
+      : 28;
+
+  // Compute period lengths from completed logs (ignore outliers outside 1-14 days)
+  const validPeriodLengths = [];
+  for (const log of logs) {
+    if (log.start_date && log.end_date) {
+      const len = cycleDaysBetween(log.start_date, log.end_date) + 1;
+      if (len >= 1 && len <= 14) {
+        validPeriodLengths.push(len);
+      }
+    }
+  }
+
+  const avgPeriodLength =
+    validPeriodLengths.length > 0
+      ? Math.round(validPeriodLengths.reduce((sum, v) => sum + v, 0) / validPeriodLengths.length)
+      : 5;
+
+  await updateCycleProfile(uid, {
+    avg_cycle_length: avgCycleLength,
+    avg_period_length: avgPeriodLength,
+  });
+
+  return { avgCycleLength, avgPeriodLength };
+}
+
+export async function startCycleLog(userId, startDateIST) {
+  const uid = String(userId);
+  await getOrCreateCycleProfile(uid);
+
+  const existingActive = await getActiveCycleLog(uid);
+  if (existingActive) {
+    return { created: false, log: existingActive };
+  }
+
+  const nowIso = new Date().toISOString();
+  const res = await db.execute({
+    sql: `
+      INSERT INTO cycle_logs (user_id, start_date, end_date, flow_level, notes, created_at)
+      VALUES (?, ?, NULL, NULL, NULL, ?)
+    `,
+    args: [uid, String(startDateIST), nowIso],
+  });
+
+  await recalculateCycleAverages(uid);
+  const newId = res.lastInsertRowid ? Number(res.lastInsertRowid) : null;
+  return {
+    created: true,
+    log: {
+      id: newId,
+      user_id: uid,
+      start_date: String(startDateIST),
+      end_date: null,
+      created_at: nowIso,
+    },
+  };
+}
+
+export async function endCycleLog(userId, endDateIST) {
+  const uid = String(userId);
+  const active = await getActiveCycleLog(uid);
+  if (!active) {
+    return { ended: false, log: null };
+  }
+
+  const safeEnd = String(endDateIST) < String(active.start_date) ? String(active.start_date) : String(endDateIST);
+  await db.execute({
+    sql: 'UPDATE cycle_logs SET end_date = ? WHERE id = ? AND user_id = ?',
+    args: [safeEnd, Number(active.id), uid],
+  });
+
+  await recalculateCycleAverages(uid);
+  return {
+    ended: true,
+    log: { ...active, end_date: safeEnd },
+  };
+}
+
+export async function exportAllCycleData() {
+  const [profiles, logs, symptoms] = await Promise.all([
+    db.execute('SELECT * FROM cycle_profiles').then((r) => r.rows || []).catch(() => []),
+    db.execute('SELECT * FROM cycle_logs').then((r) => r.rows || []).catch(() => []),
+    db.execute('SELECT * FROM cycle_symptoms').then((r) => r.rows || []).catch(() => []),
+  ]);
+  return { cycle_profiles: profiles, cycle_logs: logs, cycle_symptoms: symptoms };
+}
+
+export async function importAllCycleData(data) {
+  return restoreTursoTablesFromBackup(data, true);
 }
 
 
