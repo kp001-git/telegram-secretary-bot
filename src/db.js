@@ -2996,19 +2996,6 @@ export async function getUserCycleExport(userId) {
   };
 }
 
-export async function deleteAllUserCycleData(userId) {
-  const uid = String(userId);
-  await db.batch(
-    [
-      { sql: 'DELETE FROM cycle_symptoms WHERE user_id = ?', args: [uid] },
-      { sql: 'DELETE FROM cycle_logs WHERE user_id = ?', args: [uid] },
-      { sql: 'DELETE FROM cycle_profiles WHERE user_id = ?', args: [uid] },
-    ],
-    'write'
-  );
-  return true;
-}
-
 
 
 

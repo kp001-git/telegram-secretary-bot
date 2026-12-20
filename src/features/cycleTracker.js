@@ -9,7 +9,6 @@ import {
   getRecentCycleSymptoms,
   updateActiveCycleFlow,
   getUserCycleExport,
-  deleteAllUserCycleData,
 } from '../db.js';
 import { scheduleDebouncedBackup } from '../admin/backup.js';
 
@@ -64,6 +63,18 @@ export function daysBetweenIST(fromYmd, toYmd) {
   const fromMs = Date.UTC(fy, fm - 1, fd);
   const toMs = Date.UTC(ty, tm - 1, td);
   return Math.round((toMs - fromMs) / 86400000);
+}
+
+function formatEnglishDateIST(ymdStr) {
+  const [y, m, d] = String(ymdStr).split('-').map(Number);
+  if (!y || !m || !d) return String(ymdStr);
+  const dt = new Date(Date.UTC(y, m - 1, d, 0, 0, 0));
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(dt);
 }
 
 function isValidYmd(str) {
@@ -346,14 +357,11 @@ function renderPrivacyMenu() {
     '─────────────────────────────',
     'Your cycle logs and symptoms are strictly private to your DM.',
     '',
-    '• <b>Export My Data:</b> Download a JSON copy of your profile, cycles, and check-ins.',
-    '• <b>Wipe My Data:</b> Permanently delete all your cycle data.',
+    'Tap below to download a plain-text summary of your cycle history and check-ins.',
   ].join('\n');
 
   const keyboard = new InlineKeyboard()
-    .text('📤 Export My Data (JSON)', 'cycle:export')
-    .row()
-    .text('🗑️ Wipe My Data', 'cycle:wipe:ask')
+    .text('📄 Export My Data (.txt)', 'cycle:export')
     .row()
     .text('« Back', 'cycle:refresh');
 
@@ -603,50 +611,80 @@ export function registerCycleTracker(bot) {
     }
 
     if (action === 'export') {
-      await ctx.answerCallbackQuery({ text: 'Preparing your JSON export...' });
-      const data = await getUserCycleExport(userId);
-      const payload = {
-        exported_at_ist: today,
-        user_id: String(userId),
-        ...data,
-      };
-      const buffer = Buffer.from(JSON.stringify(payload, null, 2), 'utf8');
-      const filename = `cycle_data_${today}.json`;
+      await ctx.answerCallbackQuery({ text: 'Preparing your summary...' });
+      const { profile, logs, symptoms } = await getUserCycleExport(userId);
+      const avgCycle = Number(profile?.avg_cycle_length || 28);
+      const avgPeriod = Number(profile?.avg_period_length || 5);
+
+      const lines = [
+        'Your Cycle Tracker Summary',
+        `Exported on: ${formatEnglishDateIST(today)}`,
+        '',
+        'Overview',
+        `Average cycle length: ${avgCycle} days`,
+        `Average period length: ${avgPeriod} days`,
+        '',
+        'Period History',
+      ];
+
+      if (!logs || logs.length === 0) {
+        lines.push('No periods logged yet.');
+      } else {
+        logs.forEach((log, idx) => {
+          const startText = formatEnglishDateIST(log.start_date);
+          const endText = log.end_date ? formatEnglishDateIST(log.end_date) : 'ongoing';
+          lines.push(`${idx + 1}. ${startText} to ${endText}`);
+
+          if (log.end_date) {
+            const len = daysBetweenIST(log.start_date, log.end_date) + 1;
+            lines.push(`   Length: ${len} ${len === 1 ? 'day' : 'days'}`);
+          }
+          if (log.flow_level) {
+            const flowLabel = FLOW_LABELS[log.flow_level] || log.flow_level;
+            lines.push(`   Flow: ${flowLabel}`);
+          }
+          if (idx < logs.length - 1 && logs[idx + 1]?.start_date) {
+            const gap = daysBetweenIST(logs[idx + 1].start_date, log.start_date);
+            if (gap > 0) {
+              lines.push(`   Cycle gap: ${gap} days`);
+            }
+          }
+          lines.push('');
+        });
+      }
+
+      if (lines[lines.length - 1] !== '') lines.push('');
+      lines.push('Mood and Symptom Check-ins');
+
+      if (!symptoms || symptoms.length === 0) {
+        lines.push('No mood or symptom check-ins logged yet.');
+      } else {
+        symptoms.forEach((s) => {
+          const dateLabel = formatEnglishDateIST(s.log_date);
+          const moodLabel = MOOD_OPTIONS.find((x) => x.key === s.mood)?.label;
+          const symLabels = String(s.symptoms || '')
+            .split(',')
+            .filter(Boolean)
+            .map((k) => SYMPTOM_OPTIONS.find((x) => x.key === k)?.label || k);
+
+          const parts = [];
+          if (moodLabel) parts.push(`Mood: ${moodLabel}.`);
+          if (symLabels.length > 0) parts.push(`Symptoms: ${symLabels.join(', ')}.`);
+          if (parts.length > 0) {
+            lines.push(`- ${dateLabel}: ${parts.join(' ')}`);
+          }
+        });
+      }
+
+      lines.push('');
+      lines.push('Note: Dates and averages are estimates based on what you logged and are not medical advice.');
+
+      const buffer = Buffer.from(lines.join('\n'), 'utf8');
+      const filename = `cycle_history_${today}.txt`;
       await ctx.replyWithDocument(new InputFile(buffer, filename), {
-        caption: `Your private cycle data export (${today} IST).`,
+        caption: `Your private cycle summary (${formatEnglishDateIST(today)}).`,
       });
       return;
-    }
-
-    if (action === 'wipe:ask') {
-      await ctx.answerCallbackQuery();
-      return editPanel(ctx, {
-        text: [
-          '<b>Wipe All Cycle Data?</b>',
-          '─────────────────────────────',
-          'This will permanently delete your cycle profile, all period logs, and all mood/symptom check-ins.',
-          '',
-          '<b>This action cannot be undone.</b>',
-        ].join('\n'),
-        keyboard: new InlineKeyboard()
-          .text('⚠️ Yes, Delete Everything', 'cycle:wipe:confirm')
-          .row()
-          .text('❌ Cancel', 'cycle:privacy'),
-      });
-    }
-
-    if (action === 'wipe:confirm') {
-      await deleteAllUserCycleData(userId);
-      scheduleDebouncedBackup(bot);
-      await ctx.answerCallbackQuery({ text: 'All cycle data deleted.' });
-      return editPanel(ctx, {
-        text: [
-          '<b>Data Wiped</b>',
-          '─────────────────────────────',
-          'All your cycle logs, symptoms, and profile data have been permanently deleted.',
-        ].join('\n'),
-        keyboard: new InlineKeyboard().text('« Back', 'cycle:refresh'),
-      });
     }
 
     await ctx.answerCallbackQuery();
