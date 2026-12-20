@@ -2902,6 +2902,113 @@ export async function importAllCycleData(data) {
   return restoreTursoTablesFromBackup(data, true);
 }
 
+export async function getCycleSymptomsByDate(userId, logDateIST) {
+  const uid = String(userId);
+  try {
+    const res = await db.execute({
+      sql: 'SELECT mood, symptoms FROM cycle_symptoms WHERE user_id = ? AND log_date = ? LIMIT 1',
+      args: [uid, String(logDateIST)],
+    });
+    if (res.rows && res.rows.length > 0) {
+      return {
+        mood: res.rows[0].mood || null,
+        symptoms: res.rows[0].symptoms || '',
+      };
+    }
+    return null;
+  } catch (err) {
+    console.error(`[Cycle DB] getCycleSymptomsByDate error for ${uid}:`, err.message);
+    return null;
+  }
+}
+
+export async function upsertCycleSymptoms(userId, logDateIST, { mood, symptoms } = {}) {
+  const uid = String(userId);
+  const dateStr = String(logDateIST);
+  const current = (await getCycleSymptomsByDate(uid, dateStr)) || { mood: null, symptoms: '' };
+
+  const nextMood = mood !== undefined ? (mood ? String(mood) : null) : current.mood;
+  let nextSymptoms = current.symptoms || '';
+  if (symptoms !== undefined) {
+    const arr = Array.isArray(symptoms)
+      ? symptoms
+      : String(symptoms)
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+    nextSymptoms = Array.from(new Set(arr)).sort().join(',');
+  }
+
+  await db.execute({
+    sql: `
+      INSERT INTO cycle_symptoms (user_id, log_date, mood, symptoms)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(user_id, log_date) DO UPDATE SET
+        mood = excluded.mood,
+        symptoms = excluded.symptoms
+    `,
+    args: [uid, dateStr, nextMood, nextSymptoms],
+  });
+
+  return { mood: nextMood, symptoms: nextSymptoms };
+}
+
+export async function getRecentCycleSymptoms(userId, limit = 7) {
+  const uid = String(userId);
+  try {
+    const res = await db.execute({
+      sql: 'SELECT log_date, mood, symptoms FROM cycle_symptoms WHERE user_id = ? ORDER BY log_date DESC LIMIT ?',
+      args: [uid, Number(limit)],
+    });
+    return res.rows || [];
+  } catch (err) {
+    console.error(`[Cycle DB] getRecentCycleSymptoms error for ${uid}:`, err.message);
+    return [];
+  }
+}
+
+export async function updateActiveCycleFlow(userId, flowLevel) {
+  const uid = String(userId);
+  const active = await getActiveCycleLog(uid);
+  if (!active) return { updated: false, log: null };
+
+  const cleanFlow = ['light', 'medium', 'heavy'].includes(flowLevel) ? flowLevel : null;
+  await db.execute({
+    sql: 'UPDATE cycle_logs SET flow_level = ? WHERE id = ? AND user_id = ?',
+    args: [cleanFlow, Number(active.id), uid],
+  });
+
+  return { updated: true, log: { ...active, flow_level: cleanFlow } };
+}
+
+export async function getUserCycleExport(userId) {
+  const uid = String(userId);
+  const [profileRes, logsRes, symptomsRes] = await Promise.all([
+    db.execute({ sql: 'SELECT * FROM cycle_profiles WHERE user_id = ?', args: [uid] }).catch(() => ({ rows: [] })),
+    db.execute({ sql: 'SELECT * FROM cycle_logs WHERE user_id = ? ORDER BY start_date DESC, id DESC', args: [uid] }).catch(() => ({ rows: [] })),
+    db.execute({ sql: 'SELECT * FROM cycle_symptoms WHERE user_id = ? ORDER BY log_date DESC', args: [uid] }).catch(() => ({ rows: [] })),
+  ]);
+
+  return {
+    profile: profileRes.rows?.[0] || null,
+    logs: logsRes.rows || [],
+    symptoms: symptomsRes.rows || [],
+  };
+}
+
+export async function deleteAllUserCycleData(userId) {
+  const uid = String(userId);
+  await db.batch(
+    [
+      { sql: 'DELETE FROM cycle_symptoms WHERE user_id = ?', args: [uid] },
+      { sql: 'DELETE FROM cycle_logs WHERE user_id = ?', args: [uid] },
+      { sql: 'DELETE FROM cycle_profiles WHERE user_id = ?', args: [uid] },
+    ],
+    'write'
+  );
+  return true;
+}
+
 
 
 

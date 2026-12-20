@@ -1,14 +1,45 @@
-import { Composer, InlineKeyboard } from 'grammy';
+import { Composer, InlineKeyboard, InputFile } from 'grammy';
 import {
   getOrCreateCycleProfile,
-  getActiveCycleLog,
   startCycleLog,
   endCycleLog,
   getRecentCycleLogs,
+  getCycleSymptomsByDate,
+  upsertCycleSymptoms,
+  getRecentCycleSymptoms,
+  updateActiveCycleFlow,
+  getUserCycleExport,
+  deleteAllUserCycleData,
 } from '../db.js';
 import { scheduleDebouncedBackup } from '../admin/backup.js';
 
 const cycleComposer = new Composer();
+
+// Custom date input state: string(userId) -> { type: 'start' | 'end', expiresAt: number }
+const pendingDateInput = new Map();
+const DATE_INPUT_TTL_MS = 2 * 60 * 1000;
+
+const SYMPTOM_OPTIONS = [
+  { key: 'cramps', label: 'Cramps' },
+  { key: 'fatigue', label: 'Fatigue' },
+  { key: 'headache', label: 'Headache' },
+  { key: 'bloating', label: 'Bloating' },
+  { key: 'acne', label: 'Acne' },
+  { key: 'backache', label: 'Backache' },
+];
+
+const MOOD_OPTIONS = [
+  { key: 'calm', label: 'Calm' },
+  { key: 'energetic', label: 'Energetic' },
+  { key: 'low', label: 'Low' },
+  { key: 'irritable', label: 'Irritable' },
+];
+
+const FLOW_LABELS = {
+  light: 'Light',
+  medium: 'Medium',
+  heavy: 'Heavy',
+};
 
 // ----------------- IST Date Helpers (Asia/Kolkata) -----------------
 
@@ -33,6 +64,17 @@ export function daysBetweenIST(fromYmd, toYmd) {
   const fromMs = Date.UTC(fy, fm - 1, fd);
   const toMs = Date.UTC(ty, tm - 1, td);
   return Math.round((toMs - fromMs) / 86400000);
+}
+
+function isValidYmd(str) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(str)) return false;
+  const [y, m, d] = str.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
 }
 
 // ----------------- Prediction Engine -----------------
@@ -112,7 +154,11 @@ async function renderCycleDashboard(userId) {
   const keyboard = new InlineKeyboard();
 
   if (summary.activeLog) {
-    keyboard.text('✅ End Period (Today)', 'cycle:end:today').row();
+    const currentFlow = FLOW_LABELS[summary.activeLog.flow_level] || 'Set';
+    keyboard
+      .text('✅ End Period (Today)', 'cycle:end:today')
+      .text(`💧 Flow: ${currentFlow}`, 'cycle:flow:menu')
+      .row();
   } else {
     keyboard
       .text('🩸 Start Period (Today)', 'cycle:start:today')
@@ -120,7 +166,14 @@ async function renderCycleDashboard(userId) {
       .row();
   }
 
-  keyboard.text('🔄 Refresh', 'cycle:refresh').text('📅 History', 'cycle:history');
+  keyboard
+    .text('📝 Mood & Symptoms', 'cycle:sym:menu')
+    .text('📆 Custom Date', 'cycle:date:menu')
+    .row()
+    .text('📅 History', 'cycle:history')
+    .text('🔄 Refresh', 'cycle:refresh')
+    .row()
+    .text('⚙️ Data & Privacy', 'cycle:privacy');
 
   let lines;
   if (!summary.hasData) {
@@ -137,8 +190,11 @@ async function renderCycleDashboard(userId) {
       '<i>Estimates only, not medical advice.</i>',
     ];
   } else {
+    const flowNote = summary.activeLog?.flow_level
+      ? ` • Flow: ${FLOW_LABELS[summary.activeLog.flow_level] || summary.activeLog.flow_level}`
+      : '';
     const periodStatus = summary.activeLog
-      ? `Active (started ${summary.activeLog.start_date})`
+      ? `Active (started ${summary.activeLog.start_date}${flowNote})`
       : 'Not active';
 
     lines = [
@@ -157,46 +213,151 @@ async function renderCycleDashboard(userId) {
   return { text: lines.join('\n'), keyboard };
 }
 
-async function renderCycleHistory(userId) {
-  const logs = await getRecentCycleLogs(userId, 6);
+function renderFlowMenu(activeLog) {
+  const current = activeLog?.flow_level ? FLOW_LABELS[activeLog.flow_level] : 'Not set';
+  const text = [
+    '<b>Select Flow Level</b>',
+    '─────────────────────────────',
+    `Current flow: <b>${current}</b>`,
+    '',
+    '<i>Choose today’s flow intensity for your active period:</i>',
+  ].join('\n');
+
   const keyboard = new InlineKeyboard()
-    .text('⬅️ Back to Dashboard', 'cycle:refresh')
+    .text('💧 Light', 'cycle:flow:set:light')
+    .text('💧💧 Medium', 'cycle:flow:set:medium')
+    .text('💧💧💧 Heavy', 'cycle:flow:set:heavy')
+    .row()
+    .text('« Back', 'cycle:refresh');
+
+  return { text, keyboard };
+}
+
+async function renderSymptomsPanel(userId) {
+  const today = todayIST();
+  const entry = (await getCycleSymptomsByDate(userId, today)) || { mood: null, symptoms: '' };
+  const activeSet = new Set(
+    String(entry.symptoms || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+
+  const keyboard = new InlineKeyboard();
+  SYMPTOM_OPTIONS.forEach((opt, idx) => {
+    const prefix = activeSet.has(opt.key) ? '✅ ' : '';
+    keyboard.text(`${prefix}${opt.label}`, `cycle:sym:tog:${opt.key}`);
+    if ((idx + 1) % 3 === 0) keyboard.row();
+  });
+
+  MOOD_OPTIONS.forEach((m) => {
+    const prefix = entry.mood === m.key ? '✅ ' : '';
+    keyboard.text(`${prefix}${m.label}`, `cycle:sym:mood:${m.key}`);
+  });
+  keyboard.row().text('« Back', 'cycle:refresh');
+
+  const activeSymLabels = SYMPTOM_OPTIONS.filter((o) => activeSet.has(o.key)).map((o) => o.label);
+  const moodLabel = MOOD_OPTIONS.find((m) => m.key === entry.mood)?.label || 'Not set';
+
+  const text = [
+    `<b>Mood &amp; Symptoms (${today})</b>`,
+    '─────────────────────────────',
+    `<b>Mood:</b> ${moodLabel}`,
+    `<b>Symptoms:</b> ${activeSymLabels.length > 0 ? activeSymLabels.join(', ') : 'None logged'}`,
+    '',
+    '<i>Tap buttons below to toggle — changes save automatically.</i>',
+  ].join('\n');
+
+  return { text, keyboard };
+}
+
+function renderCustomDateMenu() {
+  const text = [
+    '<b>Custom Date Entry</b>',
+    '─────────────────────────────',
+    'Choose whether to log a custom period <b>start</b> or <b>end</b> date (IST):',
+  ].join('\n');
+
+  const keyboard = new InlineKeyboard()
+    .text('🩸 Custom Start Date', 'cycle:date:start')
+    .text('✅ Custom End Date', 'cycle:date:end')
+    .row()
+    .text('« Back', 'cycle:refresh');
+
+  return { text, keyboard };
+}
+
+async function renderCycleHistory(userId) {
+  const [logs, recentSymptoms] = await Promise.all([
+    getRecentCycleLogs(userId, 6),
+    getRecentCycleSymptoms(userId, 5),
+  ]);
+
+  const keyboard = new InlineKeyboard()
+    .text('« Back', 'cycle:refresh')
     .text('🔄 Refresh', 'cycle:history');
 
-  if (!logs || logs.length === 0) {
-    return {
-      text: [
-        '<b>Cycle History</b>',
-        '─────────────────────────────',
-        'No cycles logged yet.',
-        '',
-        '<i>Estimates only, not medical advice.</i>',
-      ].join('\n'),
-      keyboard,
-    };
-  }
+  const cycleLines = (!logs || logs.length === 0)
+    ? ['No cycles logged yet.']
+    : logs.map((log, idx) => {
+        const endLabel = log.end_date ? log.end_date : 'Active';
+        const periodDays = log.end_date ? ` (${daysBetweenIST(log.start_date, log.end_date) + 1}d)` : '';
+        const flowText = log.flow_level ? ` • ${FLOW_LABELS[log.flow_level] || log.flow_level}` : '';
+        let gapNote = '';
+        if (idx < logs.length - 1 && logs[idx + 1]?.start_date) {
+          const gap = daysBetweenIST(logs[idx + 1].start_date, log.start_date);
+          if (gap > 0) gapNote = ` • ${gap}d cycle`;
+        }
+        return `${idx + 1}. <code>${log.start_date}</code> → <code>${endLabel}</code>${periodDays}${flowText}${gapNote}`;
+      });
 
-  const lines = logs.map((log, idx) => {
-    const endLabel = log.end_date ? log.end_date : 'Active';
-    const periodDays = log.end_date ? ` (${daysBetweenIST(log.start_date, log.end_date) + 1}d)` : '';
-    let gapNote = '';
-    if (idx < logs.length - 1 && logs[idx + 1]?.start_date) {
-      const gap = daysBetweenIST(logs[idx + 1].start_date, log.start_date);
-      if (gap > 0) gapNote = ` • ${gap}d cycle`;
-    }
-    return `${idx + 1}. <code>${log.start_date}</code> → <code>${endLabel}</code>${periodDays}${gapNote}`;
-  });
+  const symptomLines = (!recentSymptoms || recentSymptoms.length === 0)
+    ? ['No mood or symptom check-ins yet.']
+    : recentSymptoms.map((s) => {
+        const m = MOOD_OPTIONS.find((x) => x.key === s.mood)?.label;
+        const symList = String(s.symptoms || '')
+          .split(',')
+          .filter(Boolean)
+          .map((k) => SYMPTOM_OPTIONS.find((x) => x.key === k)?.label || k);
+        const parts = [];
+        if (m) parts.push(`Mood: ${m}`);
+        if (symList.length > 0) parts.push(symList.join(', '));
+        return `• <code>${s.log_date}</code> — ${parts.join(' | ') || 'None'}`;
+      });
 
   return {
     text: [
       '<b>Cycle History (Last 6)</b>',
       '─────────────────────────────',
-      ...lines,
+      ...cycleLines,
+      '',
+      '<b>Recent Mood &amp; Symptoms</b>',
+      ...symptomLines,
       '',
       '<i>Estimates only, not medical advice.</i>',
     ].join('\n'),
     keyboard,
   };
+}
+
+function renderPrivacyMenu() {
+  const text = [
+    '<b>Data &amp; Privacy</b>',
+    '─────────────────────────────',
+    'Your cycle logs and symptoms are strictly private to your DM.',
+    '',
+    '• <b>Export My Data:</b> Download a JSON copy of your profile, cycles, and check-ins.',
+    '• <b>Wipe My Data:</b> Permanently delete all your cycle data.',
+  ].join('\n');
+
+  const keyboard = new InlineKeyboard()
+    .text('📤 Export My Data (JSON)', 'cycle:export')
+    .row()
+    .text('🗑️ Wipe My Data', 'cycle:wipe:ask')
+    .row()
+    .text('« Back', 'cycle:refresh');
+
+  return { text, keyboard };
 }
 
 // ----------------- Strict DM-Only Command & Callback Handlers -----------------
@@ -217,7 +378,75 @@ cycleComposer.command('cycle', async (ctx) => {
 });
 
 export function registerCycleTracker(bot) {
-  cycleComposer.callbackQuery(/^cycle:(start:today|start:yesterday|end:today|refresh|history)$/, async (ctx) => {
+  // Custom Date Text Listener (strictly DM-only, only intercepts active pendingDateInput)
+  cycleComposer.on('message:text', async (ctx, next) => {
+    if (ctx.chat?.type !== 'private') {
+      return next();
+    }
+
+    const userId = ctx.from?.id;
+    if (!userId) return next();
+
+    const uidKey = String(userId);
+    const pending = pendingDateInput.get(uidKey);
+    if (!pending) return next();
+
+    if (Date.now() > pending.expiresAt) {
+      pendingDateInput.delete(uidKey);
+      return next();
+    }
+
+    const raw = ctx.message.text.trim();
+    if (raw.startsWith('/')) {
+      pendingDateInput.delete(uidKey);
+      return next();
+    }
+
+    const today = todayIST();
+    if (!isValidYmd(raw)) {
+      await ctx.reply('Invalid date format. Please enter <code>YYYY-MM-DD</code> (e.g. <code>2026-12-18</code>), or tap Cancel.', {
+        parse_mode: 'HTML',
+        reply_markup: new InlineKeyboard().text('❌ Cancel', 'cycle:date:cancel'),
+      });
+      return;
+    }
+
+    if (raw > today) {
+      await ctx.reply(`Future dates are not allowed (today is <code>${today}</code> IST). Please enter a valid past or today's date.`, {
+        parse_mode: 'HTML',
+        reply_markup: new InlineKeyboard().text('❌ Cancel', 'cycle:date:cancel'),
+      });
+      return;
+    }
+
+    pendingDateInput.delete(uidKey);
+
+    if (pending.type === 'start') {
+      const res = await startCycleLog(userId, raw);
+      scheduleDebouncedBackup(bot);
+      await ctx.reply(
+        res.created
+          ? `Period start logged for <code>${raw}</code>.`
+          : `You already have an active period (started <code>${res.log.start_date}</code>). End it first before starting a new one.`,
+        { parse_mode: 'HTML' }
+      );
+    } else {
+      const res = await endCycleLog(userId, raw);
+      scheduleDebouncedBackup(bot);
+      await ctx.reply(
+        res.ended
+          ? `Period end logged for <code>${res.log.end_date}</code>.`
+          : 'No active period found to end.',
+        { parse_mode: 'HTML' }
+      );
+    }
+
+    const { text, keyboard } = await renderCycleDashboard(userId);
+    await ctx.reply(text, { parse_mode: 'HTML', reply_markup: keyboard });
+  });
+
+  // Callback Query Handler
+  cycleComposer.callbackQuery(/^cycle:(.+)$/, async (ctx) => {
     if (ctx.chat?.type !== 'private') {
       return ctx.answerCallbackQuery({
         text: '🔒 This feature is private. Please message me in DM to use /cycle.',
@@ -231,42 +460,208 @@ export function registerCycleTracker(bot) {
     const action = ctx.match[1];
     const today = todayIST();
 
+    // Dashboard start/end/refresh
     if (action === 'start:today') {
       const res = await startCycleLog(userId, today);
       scheduleDebouncedBackup(bot);
       await ctx.answerCallbackQuery({
         text: res.created ? `Period started (${today}).` : 'A period is already active.',
       });
-    } else if (action === 'start:yesterday') {
+      const view = await renderCycleDashboard(userId);
+      return editPanel(ctx, view);
+    }
+
+    if (action === 'start:yesterday') {
       const yesterday = addDaysIST(today, -1);
       const res = await startCycleLog(userId, yesterday);
       scheduleDebouncedBackup(bot);
       await ctx.answerCallbackQuery({
         text: res.created ? `Period started (${yesterday}).` : 'A period is already active.',
       });
-    } else if (action === 'end:today') {
+      const view = await renderCycleDashboard(userId);
+      return editPanel(ctx, view);
+    }
+
+    if (action === 'end:today') {
       const res = await endCycleLog(userId, today);
       scheduleDebouncedBackup(bot);
       await ctx.answerCallbackQuery({
         text: res.ended ? `Period ended (${today}).` : 'No active period to end.',
       });
-    } else {
-      await ctx.answerCallbackQuery();
+      const view = await renderCycleDashboard(userId);
+      return editPanel(ctx, view);
     }
 
-    const view = action === 'history'
-      ? await renderCycleHistory(userId)
-      : await renderCycleDashboard(userId);
+    if (action === 'refresh') {
+      await ctx.answerCallbackQuery();
+      const view = await renderCycleDashboard(userId);
+      return editPanel(ctx, view);
+    }
 
-    await ctx.editMessageText(view.text, {
-      parse_mode: 'HTML',
-      reply_markup: view.keyboard,
-    }).catch((err) => {
-      if (!err.message?.includes('message is not modified')) {
-        console.warn('[cycleTracker] Failed to edit message:', err.message);
+    if (action === 'history') {
+      await ctx.answerCallbackQuery();
+      const view = await renderCycleHistory(userId);
+      return editPanel(ctx, view);
+    }
+
+    // Flow Level Picker
+    if (action === 'flow:menu') {
+      const logs = await getRecentCycleLogs(userId, 1);
+      const active = logs.find((l) => !l.end_date);
+      if (!active) {
+        return ctx.answerCallbackQuery({ text: 'No active period to set flow for.', show_alert: true });
       }
-    });
+      await ctx.answerCallbackQuery();
+      return editPanel(ctx, renderFlowMenu(active));
+    }
+
+    if (action.startsWith('flow:set:')) {
+      const flowLevel = action.slice('flow:set:'.length);
+      const res = await updateActiveCycleFlow(userId, flowLevel);
+      if (!res.updated) {
+        return ctx.answerCallbackQuery({ text: 'No active period found.', show_alert: true });
+      }
+      scheduleDebouncedBackup(bot);
+      await ctx.answerCallbackQuery({ text: `Flow set to ${FLOW_LABELS[flowLevel] || flowLevel}.` });
+      const view = await renderCycleDashboard(userId);
+      return editPanel(ctx, view);
+    }
+
+    // Mood & Symptoms
+    if (action === 'sym:menu') {
+      await ctx.answerCallbackQuery();
+      const view = await renderSymptomsPanel(userId);
+      return editPanel(ctx, view);
+    }
+
+    if (action.startsWith('sym:tog:')) {
+      const key = action.slice('sym:tog:'.length);
+      const entry = (await getCycleSymptomsByDate(userId, today)) || { mood: null, symptoms: '' };
+      const set = new Set(
+        String(entry.symptoms || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      );
+      if (set.has(key)) set.delete(key);
+      else set.add(key);
+
+      await upsertCycleSymptoms(userId, today, { symptoms: Array.from(set) });
+      scheduleDebouncedBackup(bot);
+      await ctx.answerCallbackQuery();
+      const view = await renderSymptomsPanel(userId);
+      return editPanel(ctx, view);
+    }
+
+    if (action.startsWith('sym:mood:')) {
+      const moodKey = action.slice('sym:mood:'.length);
+      const entry = (await getCycleSymptomsByDate(userId, today)) || { mood: null, symptoms: '' };
+      const nextMood = entry.mood === moodKey ? null : moodKey;
+
+      await upsertCycleSymptoms(userId, today, { mood: nextMood });
+      scheduleDebouncedBackup(bot);
+      await ctx.answerCallbackQuery();
+      const view = await renderSymptomsPanel(userId);
+      return editPanel(ctx, view);
+    }
+
+    // Custom Date Entry
+    if (action === 'date:menu') {
+      await ctx.answerCallbackQuery();
+      return editPanel(ctx, renderCustomDateMenu());
+    }
+
+    if (action === 'date:start' || action === 'date:end') {
+      const type = action === 'date:start' ? 'start' : 'end';
+      pendingDateInput.set(String(userId), {
+        type,
+        expiresAt: Date.now() + DATE_INPUT_TTL_MS,
+      });
+      await ctx.answerCallbackQuery();
+      return editPanel(ctx, {
+        text: [
+          `<b>Enter Custom ${type === 'start' ? 'Start' : 'End'} Date</b>`,
+          '─────────────────────────────',
+          `Reply in DM with <code>YYYY-MM-DD</code> (e.g., <code>${today}</code>).`,
+          '<i>Expires in 2 minutes.</i>',
+        ].join('\n'),
+        keyboard: new InlineKeyboard().text('❌ Cancel', 'cycle:date:cancel'),
+      });
+    }
+
+    if (action === 'date:cancel') {
+      pendingDateInput.delete(String(userId));
+      await ctx.answerCallbackQuery({ text: 'Cancelled.' });
+      const view = await renderCycleDashboard(userId);
+      return editPanel(ctx, view);
+    }
+
+    // Data & Privacy
+    if (action === 'privacy') {
+      await ctx.answerCallbackQuery();
+      return editPanel(ctx, renderPrivacyMenu());
+    }
+
+    if (action === 'export') {
+      await ctx.answerCallbackQuery({ text: 'Preparing your JSON export...' });
+      const data = await getUserCycleExport(userId);
+      const payload = {
+        exported_at_ist: today,
+        user_id: String(userId),
+        ...data,
+      };
+      const buffer = Buffer.from(JSON.stringify(payload, null, 2), 'utf8');
+      const filename = `cycle_data_${today}.json`;
+      await ctx.replyWithDocument(new InputFile(buffer, filename), {
+        caption: `Your private cycle data export (${today} IST).`,
+      });
+      return;
+    }
+
+    if (action === 'wipe:ask') {
+      await ctx.answerCallbackQuery();
+      return editPanel(ctx, {
+        text: [
+          '<b>Wipe All Cycle Data?</b>',
+          '─────────────────────────────',
+          'This will permanently delete your cycle profile, all period logs, and all mood/symptom check-ins.',
+          '',
+          '<b>This action cannot be undone.</b>',
+        ].join('\n'),
+        keyboard: new InlineKeyboard()
+          .text('⚠️ Yes, Delete Everything', 'cycle:wipe:confirm')
+          .row()
+          .text('❌ Cancel', 'cycle:privacy'),
+      });
+    }
+
+    if (action === 'wipe:confirm') {
+      await deleteAllUserCycleData(userId);
+      scheduleDebouncedBackup(bot);
+      await ctx.answerCallbackQuery({ text: 'All cycle data deleted.' });
+      return editPanel(ctx, {
+        text: [
+          '<b>Data Wiped</b>',
+          '─────────────────────────────',
+          'All your cycle logs, symptoms, and profile data have been permanently deleted.',
+        ].join('\n'),
+        keyboard: new InlineKeyboard().text('« Back', 'cycle:refresh'),
+      });
+    }
+
+    await ctx.answerCallbackQuery();
   });
 
   bot.use(cycleComposer);
+}
+
+async function editPanel(ctx, view) {
+  await ctx.editMessageText(view.text, {
+    parse_mode: 'HTML',
+    reply_markup: view.keyboard,
+  }).catch((err) => {
+    if (!err.message?.includes('message is not modified')) {
+      console.warn('[cycleTracker] Failed to edit message:', err.message);
+    }
+  });
 }
