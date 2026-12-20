@@ -199,9 +199,16 @@ await db.execute(`
     reminder_enabled INTEGER DEFAULT 1,
     reminder_days_before INTEGER DEFAULT 2,
     reminder_time TEXT DEFAULT '09:00',
+    last_reminder_date TEXT,
     updated_at TEXT
   );
 `);
+
+try {
+  await db.execute('ALTER TABLE cycle_profiles ADD COLUMN last_reminder_date TEXT;');
+} catch {
+  // Column already exists
+}
 
 await db.execute(`
   CREATE TABLE IF NOT EXISTS cycle_logs (
@@ -2994,6 +3001,39 @@ export async function getUserCycleExport(userId) {
     logs: logsRes.rows || [],
     symptoms: symptomsRes.rows || [],
   };
+}
+
+export async function getUsersWithCycleRemindersEnabled() {
+  try {
+    const res = await db.execute(
+      'SELECT * FROM cycle_profiles WHERE reminder_enabled = 1'
+    );
+    return (res.rows || []).map((r) => ({
+      user_id: String(r.user_id),
+      avg_cycle_length: Number(r.avg_cycle_length || 28),
+      avg_period_length: Number(r.avg_period_length || 5),
+      reminder_enabled: Number(r.reminder_enabled ?? 1),
+      reminder_days_before: Number(r.reminder_days_before ?? 2),
+      reminder_time: r.reminder_time || '09:00',
+      last_reminder_date: r.last_reminder_date || null,
+      updated_at: r.updated_at || null,
+    }));
+  } catch (err) {
+    console.error('[Cycle DB] getUsersWithCycleRemindersEnabled error:', err.message);
+    return [];
+  }
+}
+
+export async function markCycleReminderSent(userId, dateIST) {
+  const uid = String(userId);
+  try {
+    await db.execute({
+      sql: 'UPDATE cycle_profiles SET last_reminder_date = ? WHERE user_id = ?',
+      args: [String(dateIST), uid],
+    });
+  } catch (err) {
+    console.error(`[Cycle DB] markCycleReminderSent error for ${uid}:`, err.message);
+  }
 }
 
 

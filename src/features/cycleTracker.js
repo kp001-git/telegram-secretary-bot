@@ -1,6 +1,7 @@
 import { Composer, InlineKeyboard, InputFile } from 'grammy';
 import {
   getOrCreateCycleProfile,
+  updateCycleProfile,
   startCycleLog,
   endCycleLog,
   getRecentCycleLogs,
@@ -9,6 +10,8 @@ import {
   getRecentCycleSymptoms,
   updateActiveCycleFlow,
   getUserCycleExport,
+  getUsersWithCycleRemindersEnabled,
+  markCycleReminderSent,
 } from '../db.js';
 import { scheduleDebouncedBackup } from '../admin/backup.js';
 
@@ -148,6 +151,7 @@ export function computeCycleSummary(profile, logs = []) {
     lastStart: latest.start_date,
     cycleDay,
     nextPredictedStart,
+    daysUntilNext: daysUntil,
     countdownText,
     phase,
   };
@@ -184,6 +188,7 @@ async function renderCycleDashboard(userId) {
     .text('📅 History', 'cycle:history')
     .text('🔄 Refresh', 'cycle:refresh')
     .row()
+    .text('🔔 Reminders', 'cycle:rem:menu')
     .text('⚙️ Data & Privacy', 'cycle:privacy');
 
   let lines;
@@ -368,6 +373,38 @@ function renderPrivacyMenu() {
   return { text, keyboard };
 }
 
+function renderRemindersMenu(profile) {
+  const isOn = Boolean(profile.reminder_enabled);
+  const daysBefore = Number(profile.reminder_days_before ?? 2);
+  const remTime = profile.reminder_time || '09:00';
+
+  const text = [
+    '<b>Reminder Settings</b>',
+    '─────────────────────────────',
+    `<b>Status:</b> ${isOn ? 'On' : 'Off'}`,
+    `<b>Days before predicted start:</b> ${daysBefore} ${daysBefore === 1 ? 'day' : 'days'}`,
+    `<b>Time (IST):</b> ${remTime}`,
+    '',
+    '<i>Reminders are sent privately in DM at most once per day.</i>',
+  ].join('\n');
+
+  const keyboard = new InlineKeyboard()
+    .text(isOn ? '🔔 Turn Off' : '🔕 Turn On', 'cycle:rem:toggle')
+    .row()
+    .text(daysBefore === 1 ? '✅ 1 day' : '1 day', 'cycle:rem:days:1')
+    .text(daysBefore === 2 ? '✅ 2 days' : '2 days', 'cycle:rem:days:2')
+    .text(daysBefore === 3 ? '✅ 3 days' : '3 days', 'cycle:rem:days:3')
+    .row()
+    .text(remTime === '08:00' ? '✅ 08:00' : '08:00', 'cycle:rem:time:08:00')
+    .text(remTime === '09:00' ? '✅ 09:00' : '09:00', 'cycle:rem:time:09:00')
+    .text(remTime === '12:00' ? '✅ 12:00' : '12:00', 'cycle:rem:time:12:00')
+    .text(remTime === '20:00' ? '✅ 20:00' : '20:00', 'cycle:rem:time:20:00')
+    .row()
+    .text('« Back', 'cycle:home');
+
+  return { text, keyboard };
+}
+
 // ----------------- Strict DM-Only Command & Callback Handlers -----------------
 
 cycleComposer.command('cycle', async (ctx) => {
@@ -500,10 +537,51 @@ export function registerCycleTracker(bot) {
       return editPanel(ctx, view);
     }
 
-    if (action === 'refresh') {
+    if (action === 'refresh' || action === 'home') {
       await ctx.answerCallbackQuery();
       const view = await renderCycleDashboard(userId);
       return editPanel(ctx, view);
+    }
+
+    // Reminder Settings UI
+    if (action === 'rem:menu') {
+      await ctx.answerCallbackQuery();
+      const profile = await getOrCreateCycleProfile(userId);
+      return editPanel(ctx, renderRemindersMenu(profile));
+    }
+
+    if (action === 'rem:toggle') {
+      const current = await getOrCreateCycleProfile(userId);
+      const updated = await updateCycleProfile(userId, {
+        reminder_enabled: current.reminder_enabled ? 0 : 1,
+      });
+      scheduleDebouncedBackup(bot);
+      await ctx.answerCallbackQuery({
+        text: updated.reminder_enabled ? 'Reminders turned On.' : 'Reminders turned Off.',
+      });
+      return editPanel(ctx, renderRemindersMenu(updated));
+    }
+
+    if (action.startsWith('rem:days:')) {
+      const days = Number(action.slice('rem:days:'.length));
+      if (![1, 2, 3].includes(days)) {
+        return ctx.answerCallbackQuery();
+      }
+      const updated = await updateCycleProfile(userId, { reminder_days_before: days });
+      scheduleDebouncedBackup(bot);
+      await ctx.answerCallbackQuery({ text: `Reminder set to ${days} ${days === 1 ? 'day' : 'days'} before.` });
+      return editPanel(ctx, renderRemindersMenu(updated));
+    }
+
+    if (action.startsWith('rem:time:')) {
+      const timeStr = action.slice('rem:time:'.length);
+      if (!['08:00', '09:00', '12:00', '20:00'].includes(timeStr)) {
+        return ctx.answerCallbackQuery();
+      }
+      const updated = await updateCycleProfile(userId, { reminder_time: timeStr });
+      scheduleDebouncedBackup(bot);
+      await ctx.answerCallbackQuery({ text: `Reminder time set to ${timeStr} IST.` });
+      return editPanel(ctx, renderRemindersMenu(updated));
     }
 
     if (action === 'history') {
@@ -702,4 +780,78 @@ async function editPanel(ctx, view) {
       console.warn('[cycleTracker] Failed to edit message:', err.message);
     }
   });
+}
+
+// ----------------- IST Reminder Scheduler -----------------
+
+let cycleReminderInterval = null;
+
+function currentTimeHHMM_IST(date = new Date()) {
+  const raw = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date);
+  return raw.startsWith('24:') ? `00:${raw.slice(3)}` : raw;
+}
+
+export function startCycleReminderScheduler(bot) {
+  if (cycleReminderInterval) {
+    clearInterval(cycleReminderInterval);
+  }
+
+  const runTick = async () => {
+    try {
+      const now = new Date();
+      const today = todayIST(now);
+      const currentHHMM = currentTimeHHMM_IST(now);
+
+      const users = await getUsersWithCycleRemindersEnabled();
+      for (const user of users) {
+        try {
+          // 1. Skip if already sent today
+          if (user.last_reminder_date === today) continue;
+
+          // 2. Skip if not matching configured IST time
+          const targetTime = user.reminder_time || '09:00';
+          if (currentHHMM !== targetTime) continue;
+
+          // 3. Load recent logs; skip if none
+          const logs = await getRecentCycleLogs(user.user_id, 6);
+          if (!logs || logs.length === 0) continue;
+
+          // 4. Skip if user currently has an active period
+          if (logs.some((l) => !l.end_date)) continue;
+
+          // 5. Evaluate prediction
+          const summary = computeCycleSummary(user, logs);
+          if (!summary.hasData) continue;
+
+          const daysBefore = Number(user.reminder_days_before ?? 2);
+          let messageText = null;
+
+          if (summary.daysUntilNext === daysBefore) {
+            const formattedDate = formatEnglishDateIST(summary.nextPredictedStart);
+            const dayWord = daysBefore === 1 ? 'day' : 'days';
+            messageText = `Friendly reminder: your next period is estimated to start in about ${daysBefore} ${dayWord}, around ${formattedDate}. Use /cycle anytime to log or check details.`;
+          } else if (summary.daysUntilNext === -2) {
+            messageText = 'Quick check-in: your period is about 2 days past the estimated date. If it started, you can log it in /cycle.';
+          }
+
+          if (!messageText) continue;
+
+          await bot.api.sendMessage(Number(user.user_id), messageText);
+          await markCycleReminderSent(user.user_id, today);
+        } catch (err) {
+          console.warn(`[cycleReminder] Failed for user ${user.user_id}:`, err.message);
+        }
+      }
+    } catch (err) {
+      console.error('[cycleReminder] Scheduler tick error:', err.message);
+    }
+  };
+
+  cycleReminderInterval = setInterval(runTick, 60 * 1000);
+  console.log('[cycleReminder] IST cycle reminder scheduler started (60s interval).');
 }

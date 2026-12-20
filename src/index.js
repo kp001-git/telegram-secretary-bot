@@ -37,7 +37,7 @@ import {
   ADMIN_ID,
 } from './admin/backup.js';
 import { dailyPollComposer, startDailyPollScheduler } from './features/dailyPoll.js';
-import { registerCycleTracker } from './features/cycleTracker.js';
+import { registerCycleTracker, startCycleReminderScheduler } from './features/cycleTracker.js';
 import {
   imposterComposer,
   handleImposterJoin,
@@ -1423,6 +1423,7 @@ async function startBot() {
   await restoreFromBackupChannel(bot);
   await restoreActiveGamesOnStartup(bot.api);
   startDailyPollScheduler(bot);
+  startCycleReminderScheduler(bot);
 
   // Hourly Automated Game Drop Runner (runs every 60 minutes)
   setInterval(() => {
