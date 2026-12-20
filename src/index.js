@@ -37,7 +37,11 @@ import {
   ADMIN_ID,
 } from './admin/backup.js';
 import { dailyPollComposer, startDailyPollScheduler } from './features/dailyPoll.js';
-import { registerCycleTracker, startCycleReminderScheduler } from './features/cycleTracker.js';
+import {
+  registerCycleTracker,
+  startCycleReminderScheduler,
+  handleCyclePartnerDeepLink,
+} from './features/cycleTracker.js';
 import {
   imposterComposer,
   handleImposterJoin,
@@ -246,6 +250,15 @@ async function executeStart(ctx) {
   const text = (ctx.message?.text || '').trim();
   const parts = text.split(/\s+/);
   const startPayload = parts.length > 1 ? parts[1].trim() : '';
+
+  // Intercept Cycle Tracker partner deep-link invites
+  if (startPayload.startsWith('cyclelink_')) {
+    const code = startPayload.slice('cyclelink_'.length).trim();
+    if (code) {
+      await handleCyclePartnerDeepLink(ctx, code);
+      return;
+    }
+  }
 
   // Intercept Imposter deep-link joins and views
   if (startPayload.startsWith('imp_join_')) {
@@ -967,7 +980,8 @@ bot.use(async (ctx, next) => {
       payload.startsWith('imp_join_') ||
       payload.startsWith('uc_join_') ||
       payload.startsWith('imp_view_') ||
-      payload.startsWith('imp_vote_')
+      payload.startsWith('imp_vote_') ||
+      payload.startsWith('cyclelink_')
     ) {
       return next();
     }
@@ -976,7 +990,13 @@ bot.use(async (ctx, next) => {
   // Allow sub-check and imposter callback queries to proceed to their handlers
   if (ctx.callbackQuery) {
     const data = ctx.callbackQuery.data || '';
-    if (data === 'check_sub' || data === 'check_force_join' || data.startsWith('uc_') || data.startsWith('imp_')) {
+    if (
+      data === 'check_sub' ||
+      data === 'check_force_join' ||
+      data.startsWith('uc_') ||
+      data.startsWith('imp_') ||
+      data.startsWith('cycle:partner:')
+    ) {
       return next();
     }
   }

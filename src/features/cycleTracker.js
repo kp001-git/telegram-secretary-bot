@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { Composer, InlineKeyboard, InputFile } from 'grammy';
 import {
   getOrCreateCycleProfile,
@@ -12,6 +13,10 @@ import {
   getUserCycleExport,
   getUsersWithCycleRemindersEnabled,
   markCycleReminderSent,
+  linkCyclePartner,
+  unlinkCyclePartner,
+  markPartnerReminderSent,
+  getPartnerLinkedProfiles,
 } from '../db.js';
 import { scheduleDebouncedBackup } from '../admin/backup.js';
 
@@ -20,6 +25,19 @@ const cycleComposer = new Composer();
 // Custom date input state: string(userId) -> { type: 'start' | 'end', expiresAt: number }
 const pendingDateInput = new Map();
 const DATE_INPUT_TTL_MS = 2 * 60 * 1000;
+
+// Consent-based partner invite codes: code -> { ownerId, expiresAt }
+const pendingPartnerInvites = new Map();
+const PARTNER_INVITE_TTL_MS = 15 * 60 * 1000;
+
+function cleanupExpiredInvites() {
+  const now = Date.now();
+  for (const [code, inv] of pendingPartnerInvites.entries()) {
+    if (now > inv.expiresAt) {
+      pendingPartnerInvites.delete(code);
+    }
+  }
+}
 
 const SYMPTOM_OPTIONS = [
   { key: 'cramps', label: 'Cramps' },
@@ -189,6 +207,8 @@ async function renderCycleDashboard(userId) {
     .text('🔄 Refresh', 'cycle:refresh')
     .row()
     .text('🔔 Reminders', 'cycle:rem:menu')
+    .text('🤝 Partner Link', 'cycle:partner:menu')
+    .row()
     .text('⚙️ Data & Privacy', 'cycle:privacy');
 
   let lines;
@@ -403,6 +423,81 @@ function renderRemindersMenu(profile) {
     .text('« Back', 'cycle:home');
 
   return { text, keyboard };
+}
+
+function renderPartnerMenu(profile) {
+  const isLinked = Boolean(profile.partner_id);
+  const alertsOn = Boolean(profile.partner_alerts_enabled);
+  const daysBefore = Number(profile.reminder_days_before ?? 2);
+
+  if (!isLinked) {
+    const text = [
+      '<b>Partner Link</b>',
+      '─────────────────────────────',
+      'Link a partner to send them gentle heads-up reminders before your estimated start date.',
+      '',
+      '<i>They will never see your history, flow, or symptom logs.</i>',
+    ].join('\n');
+
+    const keyboard = new InlineKeyboard()
+      .text('🔗 Generate Invite Link', 'cycle:partner:invite')
+      .row()
+      .text('« Back', 'cycle:home');
+
+    return { text, keyboard };
+  }
+
+  const text = [
+    '<b>Partner Link</b>',
+    '─────────────────────────────',
+    '<b>Status:</b> Linked (Yes)',
+    `<b>Partner Alerts:</b> ${alertsOn ? 'On' : 'Off'}`,
+    `<b>Heads-up timing:</b> ${daysBefore} ${daysBefore === 1 ? 'day' : 'days'} before (at ${profile.reminder_time || '09:00'} IST)`,
+    '',
+    '<i>Your partner only receives a brief heads-up message and never sees your private logs.</i>',
+  ].join('\n');
+
+  const keyboard = new InlineKeyboard()
+    .text(alertsOn ? '🔔 Turn Partner Alerts Off' : '🔕 Turn Partner Alerts On', 'cycle:partner:toggle')
+    .row()
+    .text('🔗 New Invite Link', 'cycle:partner:invite')
+    .text('🔌 Unlink Partner', 'cycle:partner:unlink')
+    .row()
+    .text('« Back', 'cycle:home');
+
+  return { text, keyboard };
+}
+
+/**
+ * Handle /start cyclelink_<code> deep links in private DM.
+ */
+export async function handleCyclePartnerDeepLink(ctx, code) {
+  if (ctx.chat?.type !== 'private') {
+    return ctx.reply('🔒 This feature is private. Please open this link in DM.');
+  }
+
+  cleanupExpiredInvites();
+  const invite = pendingPartnerInvites.get(code);
+  if (!invite || Date.now() > invite.expiresAt) {
+    pendingPartnerInvites.delete(code);
+    return ctx.reply('This invite link has expired or was already used.');
+  }
+
+  const userId = ctx.from?.id;
+  if (!userId) return;
+
+  if (String(userId) === String(invite.ownerId)) {
+    return ctx.reply('You cannot link yourself as your own partner.');
+  }
+
+  const keyboard = new InlineKeyboard()
+    .text('✅ Accept Link', `cycle:partner:accept:${code}`)
+    .text('❌ Decline', `cycle:partner:decline:${code}`);
+
+  await ctx.reply(
+    'Someone wants to link you for gentle heads-up reminders in DM. You will not see any private logs or history.',
+    { reply_markup: keyboard }
+  );
 }
 
 // ----------------- Strict DM-Only Command & Callback Handlers -----------------
@@ -765,6 +860,123 @@ export function registerCycleTracker(bot) {
       return;
     }
 
+    // Partner Link Menu & Actions
+    if (action === 'partner:menu') {
+      await ctx.answerCallbackQuery();
+      const profile = await getOrCreateCycleProfile(userId);
+      return editPanel(ctx, renderPartnerMenu(profile));
+    }
+
+    if (action === 'partner:invite') {
+      cleanupExpiredInvites();
+      const code = crypto.randomBytes(5).toString('hex');
+      pendingPartnerInvites.set(code, {
+        ownerId: String(userId),
+        expiresAt: Date.now() + PARTNER_INVITE_TTL_MS,
+      });
+      const botUsername = ctx.me?.username || 'Kaelg_Bot';
+      const inviteUrl = `https://t.me/${botUsername}?start=cyclelink_${code}`;
+      await ctx.answerCallbackQuery({ text: 'Invite link generated.' });
+      await ctx.reply(
+        [
+          '<b>Partner Invite Link</b>',
+          '─────────────────────────────',
+          `Share this link with your partner:\n<code>${inviteUrl}</code>`,
+          '',
+          '<i>It expires in 15 minutes and can only be used once.</i>',
+        ].join('\n'),
+        { parse_mode: 'HTML', link_preview_options: { is_disabled: true }, disable_web_page_preview: true }
+      );
+      return;
+    }
+
+    if (action === 'partner:toggle') {
+      const current = await getOrCreateCycleProfile(userId);
+      if (!current.partner_id) {
+        return ctx.answerCallbackQuery({ text: 'No partner is currently linked.', show_alert: true });
+      }
+      const updated = await updateCycleProfile(userId, {
+        partner_alerts_enabled: current.partner_alerts_enabled ? 0 : 1,
+      });
+      scheduleDebouncedBackup(bot);
+      await ctx.answerCallbackQuery({
+        text: updated.partner_alerts_enabled ? 'Partner alerts turned On.' : 'Partner alerts turned Off.',
+      });
+      return editPanel(ctx, renderPartnerMenu(updated));
+    }
+
+    if (action === 'partner:unlink') {
+      const current = await getOrCreateCycleProfile(userId);
+      const oldPartnerId = current.partner_id;
+      const updated = await unlinkCyclePartner(userId);
+      scheduleDebouncedBackup(bot);
+      await ctx.answerCallbackQuery({ text: 'Partner unlinked.' });
+
+      if (oldPartnerId) {
+        await bot.api.sendMessage(Number(oldPartnerId), 'Your partner link for cycle heads-up reminders has been unlinked.').catch(() => {});
+      }
+      return editPanel(ctx, renderPartnerMenu(updated));
+    }
+
+    if (action.startsWith('partner:accept:')) {
+      cleanupExpiredInvites();
+      const code = action.slice('partner:accept:'.length);
+      const invite = pendingPartnerInvites.get(code);
+      if (!invite || Date.now() > invite.expiresAt) {
+        pendingPartnerInvites.delete(code);
+        await ctx.answerCallbackQuery({ text: 'Invite expired or already used.', show_alert: true });
+        return ctx.editMessageText('This invite link has expired or was already used.').catch(() => {});
+      }
+      if (String(userId) === String(invite.ownerId)) {
+        return ctx.answerCallbackQuery({ text: 'You cannot link yourself.', show_alert: true });
+      }
+
+      // Single-use consumption
+      pendingPartnerInvites.delete(code);
+      await linkCyclePartner(invite.ownerId, String(userId));
+      scheduleDebouncedBackup(bot);
+
+      await ctx.answerCallbackQuery({ text: 'Partner link accepted.' });
+      await ctx.editMessageText(
+        'You are now linked for gentle heads-up reminders in DM. You will never see private logs or history.',
+        {
+          reply_markup: new InlineKeyboard().text('🔌 Unlink Anytime', `cycle:partner:partner_unlink:${invite.ownerId}`),
+        }
+      ).catch(() => {});
+
+      await bot.api.sendMessage(
+        Number(invite.ownerId),
+        'Your partner accepted the invite link! Heads-up reminders are now enabled. You can manage or unlink anytime in /cycle.'
+      ).catch(() => {});
+      return;
+    }
+
+    if (action.startsWith('partner:decline:')) {
+      const code = action.slice('partner:decline:'.length);
+      pendingPartnerInvites.delete(code);
+      await ctx.answerCallbackQuery({ text: 'Declined.' });
+      return ctx.editMessageText('Link request declined.').catch(() => {});
+    }
+
+    if (action.startsWith('partner:partner_unlink:')) {
+      const ownerId = action.slice('partner:partner_unlink:'.length);
+      const ownerProfile = await getOrCreateCycleProfile(ownerId);
+      if (!ownerProfile.partner_id || String(ownerProfile.partner_id) !== String(userId)) {
+        await ctx.answerCallbackQuery({ text: 'This link is no longer active.', show_alert: true });
+        return ctx.editMessageText('This partner link is no longer active.').catch(() => {});
+      }
+
+      await unlinkCyclePartner(ownerId);
+      scheduleDebouncedBackup(bot);
+      await ctx.answerCallbackQuery({ text: 'Unlinked.' });
+      await ctx.editMessageText('You have unlinked from cycle heads-up reminders.').catch(() => {});
+      await bot.api.sendMessage(
+        Number(ownerId),
+        'Your linked partner has unlinked from cycle heads-up reminders.'
+      ).catch(() => {});
+      return;
+    }
+
     await ctx.answerCallbackQuery();
   });
 
@@ -845,6 +1057,37 @@ export function startCycleReminderScheduler(bot) {
           await markCycleReminderSent(user.user_id, today);
         } catch (err) {
           console.warn(`[cycleReminder] Failed for user ${user.user_id}:`, err.message);
+        }
+      }
+
+      // Partner heads-up reminders (independent of personal reminder toggle)
+      const partnerProfiles = await getPartnerLinkedProfiles();
+      for (const row of partnerProfiles) {
+        try {
+          if (!row.partner_id) continue;
+          if (row.last_partner_reminder_date === today) continue;
+
+          const targetTime = row.reminder_time || '09:00';
+          if (currentHHMM !== targetTime) continue;
+
+          const logs = await getRecentCycleLogs(row.user_id, 6);
+          if (!logs || logs.length === 0) continue;
+          if (logs.some((l) => !l.end_date)) continue;
+
+          const summary = computeCycleSummary(row, logs);
+          if (!summary.hasData) continue;
+
+          const daysBefore = Number(row.reminder_days_before ?? 2);
+          if (summary.daysUntilNext !== daysBefore) continue;
+
+          const formattedDate = formatEnglishDateIST(summary.nextPredictedStart);
+          const dayWord = daysBefore === 1 ? 'day' : 'days';
+          const partnerMsg = `Heads up: expected in about ${daysBefore} ${dayWord} (around ${formattedDate}). Might be a good time to check in or keep some favorite snacks handy.`;
+
+          await bot.api.sendMessage(Number(row.partner_id), partnerMsg);
+          await markPartnerReminderSent(row.user_id, today);
+        } catch (err) {
+          console.warn(`[cyclePartnerReminder] Failed for owner ${row.user_id}:`, err.message);
         }
       }
     } catch (err) {

@@ -200,12 +200,30 @@ await db.execute(`
     reminder_days_before INTEGER DEFAULT 2,
     reminder_time TEXT DEFAULT '09:00',
     last_reminder_date TEXT,
+    partner_id TEXT,
+    partner_alerts_enabled INTEGER DEFAULT 0,
+    last_partner_reminder_date TEXT,
     updated_at TEXT
   );
 `);
 
 try {
   await db.execute('ALTER TABLE cycle_profiles ADD COLUMN last_reminder_date TEXT;');
+} catch {
+  // Column already exists
+}
+try {
+  await db.execute('ALTER TABLE cycle_profiles ADD COLUMN partner_id TEXT;');
+} catch {
+  // Column already exists
+}
+try {
+  await db.execute('ALTER TABLE cycle_profiles ADD COLUMN partner_alerts_enabled INTEGER DEFAULT 0;');
+} catch {
+  // Column already exists
+}
+try {
+  await db.execute('ALTER TABLE cycle_profiles ADD COLUMN last_partner_reminder_date TEXT;');
 } catch {
   // Column already exists
 }
@@ -2694,6 +2712,10 @@ export async function getOrCreateCycleProfile(userId) {
         reminder_enabled: Number(r.reminder_enabled ?? 1),
         reminder_days_before: Number(r.reminder_days_before ?? 2),
         reminder_time: r.reminder_time || '09:00',
+        last_reminder_date: r.last_reminder_date || null,
+        partner_id: r.partner_id ? String(r.partner_id) : null,
+        partner_alerts_enabled: Number(r.partner_alerts_enabled ?? 0),
+        last_partner_reminder_date: r.last_partner_reminder_date || null,
         updated_at: r.updated_at || null,
       };
     }
@@ -2701,8 +2723,8 @@ export async function getOrCreateCycleProfile(userId) {
     const nowIso = new Date().toISOString();
     await db.execute({
       sql: `
-        INSERT INTO cycle_profiles (user_id, avg_cycle_length, avg_period_length, reminder_enabled, reminder_days_before, reminder_time, updated_at)
-        VALUES (?, 28, 5, 1, 2, '09:00', ?)
+        INSERT INTO cycle_profiles (user_id, avg_cycle_length, avg_period_length, reminder_enabled, reminder_days_before, reminder_time, partner_alerts_enabled, updated_at)
+        VALUES (?, 28, 5, 1, 2, '09:00', 0, ?)
         ON CONFLICT(user_id) DO NOTHING
       `,
       args: [uid, nowIso],
@@ -2714,6 +2736,10 @@ export async function getOrCreateCycleProfile(userId) {
       reminder_enabled: 1,
       reminder_days_before: 2,
       reminder_time: '09:00',
+      last_reminder_date: null,
+      partner_id: null,
+      partner_alerts_enabled: 0,
+      last_partner_reminder_date: null,
       updated_at: nowIso,
     };
   } catch (err) {
@@ -2725,6 +2751,10 @@ export async function getOrCreateCycleProfile(userId) {
       reminder_enabled: 1,
       reminder_days_before: 2,
       reminder_time: '09:00',
+      last_reminder_date: null,
+      partner_id: null,
+      partner_alerts_enabled: 0,
+      last_partner_reminder_date: null,
       updated_at: null,
     };
   }
@@ -2739,19 +2769,21 @@ export async function updateCycleProfile(userId, fields = {}) {
     reminder_enabled: fields.reminder_enabled !== undefined ? (fields.reminder_enabled ? 1 : 0) : current.reminder_enabled,
     reminder_days_before: fields.reminder_days_before !== undefined ? Number(fields.reminder_days_before) : current.reminder_days_before,
     reminder_time: fields.reminder_time !== undefined ? String(fields.reminder_time) : current.reminder_time,
+    partner_alerts_enabled: fields.partner_alerts_enabled !== undefined ? (fields.partner_alerts_enabled ? 1 : 0) : current.partner_alerts_enabled,
     updated_at: new Date().toISOString(),
   };
 
   await db.execute({
     sql: `
-      INSERT INTO cycle_profiles (user_id, avg_cycle_length, avg_period_length, reminder_enabled, reminder_days_before, reminder_time, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO cycle_profiles (user_id, avg_cycle_length, avg_period_length, reminder_enabled, reminder_days_before, reminder_time, partner_alerts_enabled, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET
         avg_cycle_length = excluded.avg_cycle_length,
         avg_period_length = excluded.avg_period_length,
         reminder_enabled = excluded.reminder_enabled,
         reminder_days_before = excluded.reminder_days_before,
         reminder_time = excluded.reminder_time,
+        partner_alerts_enabled = excluded.partner_alerts_enabled,
         updated_at = excluded.updated_at
     `,
     args: [
@@ -2761,11 +2793,16 @@ export async function updateCycleProfile(userId, fields = {}) {
       next.reminder_enabled,
       next.reminder_days_before,
       next.reminder_time,
+      next.partner_alerts_enabled,
       next.updated_at,
     ],
   });
 
-  return { user_id: uid, ...next };
+  return {
+    ...current,
+    ...next,
+    user_id: uid,
+  };
 }
 
 export async function getActiveCycleLog(userId) {
@@ -3033,6 +3070,73 @@ export async function markCycleReminderSent(userId, dateIST) {
     });
   } catch (err) {
     console.error(`[Cycle DB] markCycleReminderSent error for ${uid}:`, err.message);
+  }
+}
+
+export async function linkCyclePartner(userId, partnerId) {
+  const uid = String(userId);
+  const pid = String(partnerId);
+  const nowIso = new Date().toISOString();
+  await getOrCreateCycleProfile(uid);
+
+  await db.execute({
+    sql: `
+      UPDATE cycle_profiles
+      SET partner_id = ?, partner_alerts_enabled = 1, last_partner_reminder_date = NULL, updated_at = ?
+      WHERE user_id = ?
+    `,
+    args: [pid, nowIso, uid],
+  });
+  return getOrCreateCycleProfile(uid);
+}
+
+export async function unlinkCyclePartner(userId) {
+  const uid = String(userId);
+  const nowIso = new Date().toISOString();
+  await db.execute({
+    sql: `
+      UPDATE cycle_profiles
+      SET partner_id = NULL, partner_alerts_enabled = 0, last_partner_reminder_date = NULL, updated_at = ?
+      WHERE user_id = ?
+    `,
+    args: [nowIso, uid],
+  });
+  return getOrCreateCycleProfile(uid);
+}
+
+export async function markPartnerReminderSent(userId, dateIST) {
+  const uid = String(userId);
+  try {
+    await db.execute({
+      sql: 'UPDATE cycle_profiles SET last_partner_reminder_date = ? WHERE user_id = ?',
+      args: [String(dateIST), uid],
+    });
+  } catch (err) {
+    console.error(`[Cycle DB] markPartnerReminderSent error for ${uid}:`, err.message);
+  }
+}
+
+export async function getPartnerLinkedProfiles() {
+  try {
+    const res = await db.execute(
+      'SELECT * FROM cycle_profiles WHERE partner_id IS NOT NULL AND partner_alerts_enabled = 1'
+    );
+    return (res.rows || []).map((r) => ({
+      user_id: String(r.user_id),
+      avg_cycle_length: Number(r.avg_cycle_length || 28),
+      avg_period_length: Number(r.avg_period_length || 5),
+      reminder_enabled: Number(r.reminder_enabled ?? 1),
+      reminder_days_before: Number(r.reminder_days_before ?? 2),
+      reminder_time: r.reminder_time || '09:00',
+      last_reminder_date: r.last_reminder_date || null,
+      partner_id: r.partner_id ? String(r.partner_id) : null,
+      partner_alerts_enabled: Number(r.partner_alerts_enabled ?? 0),
+      last_partner_reminder_date: r.last_partner_reminder_date || null,
+      updated_at: r.updated_at || null,
+    }));
+  } catch (err) {
+    console.error('[Cycle DB] getPartnerLinkedProfiles error:', err.message);
+    return [];
   }
 }
 
