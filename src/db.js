@@ -3523,6 +3523,59 @@ export async function getKmkLeaderboard(chatId, choice, limit = 10) {
   }
 }
 
+// ----------------- Admin Broadcast Target Aggregation -----------------
+
+export async function getBroadcastTargets() {
+  const backupChannelId = String(process.env.BACKUP_CHANNEL_ID || '-1004221944434');
+  const userSet = new Set();
+  const groupSet = new Set();
+
+  const userQueries = [
+    'SELECT DISTINCT CAST(user_id AS TEXT) as id FROM bot_user_tracking WHERE user_id > 0',
+    'SELECT DISTINCT CAST(user_id AS TEXT) as id FROM bot_activity_logs WHERE user_id > 0',
+    'SELECT DISTINCT CAST(user_id AS TEXT) as id FROM cycle_profiles WHERE CAST(user_id AS INTEGER) > 0',
+    'SELECT DISTINCT CAST(user_id AS TEXT) as id FROM user_mood_logs WHERE CAST(user_id AS INTEGER) > 0',
+    'SELECT DISTINCT CAST(user_id AS TEXT) as id FROM user_economy WHERE user_id > 0',
+  ];
+
+  const groupQueries = [
+    'SELECT DISTINCT CAST(chat_id AS TEXT) as id FROM keynes_active_chats',
+    'SELECT DISTINCT CAST(chat_id AS TEXT) as id FROM daily_poll_settings',
+    'SELECT DISTINCT CAST(chat_id AS TEXT) as id FROM daily_poll_instances',
+    'SELECT DISTINCT CAST(chat_id AS TEXT) as id FROM kmk_polls',
+    'SELECT DISTINCT CAST(chat_id AS TEXT) as id FROM bot_activity_logs WHERE chat_id IS NOT NULL',
+    'SELECT DISTINCT CAST(chat_id AS TEXT) as id FROM shipping_candidates',
+  ];
+
+  const [userResults, groupResults] = await Promise.all([
+    Promise.all(userQueries.map((sql) => db.execute(sql).catch(() => ({ rows: [] })))),
+    Promise.all(groupQueries.map((sql) => db.execute(sql).catch(() => ({ rows: [] })))),
+  ]);
+
+  for (const res of userResults) {
+    for (const r of res.rows || []) {
+      const id = String(r.id || '').trim();
+      if (/^\d+$/.test(id) && id !== '0' && id !== backupChannelId) {
+        userSet.add(id);
+      }
+    }
+  }
+
+  for (const res of groupResults) {
+    for (const r of res.rows || []) {
+      const id = String(r.id || '').trim();
+      if (/^-\d+$/.test(id) && id !== backupChannelId) {
+        groupSet.add(id);
+      }
+    }
+  }
+
+  return {
+    userIds: Array.from(userSet),
+    groupIds: Array.from(groupSet),
+  };
+}
+
 
 
 

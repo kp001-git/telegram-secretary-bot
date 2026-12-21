@@ -44,6 +44,7 @@ import {
 } from './features/cycleTracker.js';
 import { registerMoodTracker } from './features/moodTracker.js';
 import { registerKmkFeature } from './features/kmk.js';
+import { registerBroadcastFeature } from './features/broadcast.js';
 import {
   imposterComposer,
   handleImposterJoin,
@@ -840,6 +841,7 @@ async function executeRich(ctx) {
 // ----------------- Passive Non-Blocking User Tracking & Admin Commands -----------------
 bot.use(trackingMiddleware(bot));
 bot.use(adminBackupComposer(bot));
+registerBroadcastFeature(bot);
 
 // ----------------- Upstream Active Member & Group Chat Tracking Middleware -----------------
 // Runs before all mini-games, commands, and text handlers to ensure every message,
@@ -1420,7 +1422,6 @@ async function registerCommandsWithRetry(retries = 3) {
         [
           ...privateCommands,
           { command: 'stats', description: 'Admin analytics & recent logs (IST)' },
-          { command: 'broadcast', description: 'Admin broadcast to all tracked users' },
           { command: 'backup', description: 'Force immediate JSON backup to channel' },
           { command: 'restore', description: 'Restore JSON backup by message ID' },
         ],

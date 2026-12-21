@@ -634,59 +634,5 @@ export function adminBackupComposer(bot) {
     }
   });
 
-  composer.command('broadcast', async (ctx) => {
-    if (!isBackupAdmin(ctx)) return;
-
-    const replyText = ctx.message?.reply_to_message?.text || ctx.message?.reply_to_message?.caption || '';
-    const argText = (ctx.match || '').trim();
-    const broadcastText = argText || replyText;
-
-    if (!broadcastText) {
-      return ctx.reply('Usage: /broadcast <message> or reply to a message with /broadcast.');
-    }
-
-    const userIds = Array.from(analyticsState.users.keys());
-    if (userIds.length === 0) {
-      return ctx.reply('No tracked users available to broadcast to.');
-    }
-
-    await ctx.reply(`Starting broadcast to ${userIds.length} tracked users...`);
-
-    let delivered = 0;
-    let failed = 0;
-
-    for (const uid of userIds) {
-      try {
-        await bot.api.sendMessage(uid, broadcastText, {
-          parse_mode: 'HTML',
-          link_preview_options: { is_disabled: true },
-          disable_web_page_preview: true,
-        });
-        delivered++;
-      } catch (err) {
-        const retryAfter = err?.parameters?.retry_after;
-        if (err?.error_code === 429 && retryAfter) {
-          await sleep((Number(retryAfter) + 1) * 1000);
-          try {
-            await bot.api.sendMessage(uid, broadcastText, {
-              parse_mode: 'HTML',
-              link_preview_options: { is_disabled: true },
-              disable_web_page_preview: true,
-            });
-            delivered++;
-          } catch {
-            failed++;
-          }
-        } else {
-          failed++;
-        }
-      }
-
-      await sleep(50);
-    }
-
-    await ctx.reply(`Broadcast complete — Delivered: ${delivered} | Failed: ${failed}`);
-  });
-
   return composer;
 }
