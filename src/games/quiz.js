@@ -962,12 +962,12 @@ quizComposer.callbackQuery(/^quiz_again:(.+)$/, async (ctx) => {
 /**
  * 5. Handle Native Poll Answers (bot.on('poll_answer'))
  */
-quizComposer.on('poll_answer', async (ctx) => {
+quizComposer.on('poll_answer', async (ctx, next) => {
   const pollAnswer = ctx.pollAnswer;
-  if (!pollAnswer || !pollAnswer.poll_id) return;
+  if (!pollAnswer || !pollAnswer.poll_id) return next();
 
   const mapping = pollToGameMap.get(String(pollAnswer.poll_id));
-  if (!mapping) return;
+  if (!mapping) return next();
 
   const game = activeQuizGames.get(mapping.gameId);
   if (!game || game.status !== 'playing') return;

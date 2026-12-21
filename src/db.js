@@ -192,6 +192,32 @@ await db.execute(`
 `);
 
 await db.execute(`
+  CREATE TABLE IF NOT EXISTS daily_poll_instances (
+    poll_id TEXT PRIMARY KEY,
+    chat_id TEXT NOT NULL,
+    poll_date TEXT NOT NULL,
+    created_at TEXT
+  );
+`);
+
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS user_mood_logs (
+    user_id TEXT NOT NULL,
+    poll_date TEXT NOT NULL,
+    chat_id TEXT,
+    score INTEGER NOT NULL,
+    updated_at TEXT,
+    PRIMARY KEY (user_id, poll_date)
+  );
+`);
+
+try {
+  await db.execute('CREATE INDEX IF NOT EXISTS idx_user_mood_logs_user_date ON user_mood_logs(user_id, poll_date DESC);');
+} catch {
+  // Index creation non-blocking
+}
+
+await db.execute(`
   CREATE TABLE IF NOT EXISTS cycle_profiles (
     user_id TEXT PRIMARY KEY,
     avg_cycle_length INTEGER DEFAULT 28,
@@ -2514,6 +2540,8 @@ const BACKUP_TABLES = [
   'chat_mute_settings',
   'chat_settings',
   'daily_poll_settings',
+  'daily_poll_instances',
+  'user_mood_logs',
   'cycle_profiles',
   'cycle_logs',
   'cycle_symptoms',
@@ -3152,6 +3180,93 @@ export async function getProfilesLinkedToPartner(partnerId) {
     }));
   } catch (err) {
     console.error(`[Cycle DB] getProfilesLinkedToPartner error for ${pid}:`, err.message);
+    return [];
+  }
+}
+
+// ----------------- Daily Poll Mood Tracker Helpers -----------------
+
+export async function saveDailyPollInstance(pollId, chatId, pollDateIST) {
+  try {
+    await db.execute({
+      sql: `
+        INSERT INTO daily_poll_instances (poll_id, chat_id, poll_date, created_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(poll_id) DO NOTHING
+      `,
+      args: [String(pollId), String(chatId), String(pollDateIST), new Date().toISOString()],
+    });
+  } catch (err) {
+    console.error(`[Mood DB] saveDailyPollInstance error for ${pollId}:`, err.message);
+  }
+}
+
+export async function getDailyPollInstance(pollId) {
+  try {
+    const res = await db.execute({
+      sql: 'SELECT poll_id, chat_id, poll_date, created_at FROM daily_poll_instances WHERE poll_id = ? LIMIT 1',
+      args: [String(pollId)],
+    });
+    if (res.rows && res.rows.length > 0) {
+      const r = res.rows[0];
+      return {
+        poll_id: String(r.poll_id),
+        chat_id: String(r.chat_id),
+        poll_date: String(r.poll_date),
+        created_at: r.created_at || null,
+      };
+    }
+    return null;
+  } catch (err) {
+    console.error(`[Mood DB] getDailyPollInstance error for ${pollId}:`, err.message);
+    return null;
+  }
+}
+
+export async function upsertUserMoodLog(userId, pollDateIST, chatId, score) {
+  try {
+    await db.execute({
+      sql: `
+        INSERT INTO user_mood_logs (user_id, poll_date, chat_id, score, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(user_id, poll_date) DO UPDATE SET
+          score = excluded.score,
+          chat_id = excluded.chat_id,
+          updated_at = excluded.updated_at
+      `,
+      args: [
+        String(userId),
+        String(pollDateIST),
+        chatId ? String(chatId) : null,
+        Number(score),
+        new Date().toISOString(),
+      ],
+    });
+  } catch (err) {
+    console.error(`[Mood DB] upsertUserMoodLog error for ${userId}:`, err.message);
+  }
+}
+
+export async function getUserMoodLogsInRange(userId, startDateIST, endDateIST) {
+  try {
+    const res = await db.execute({
+      sql: `
+        SELECT user_id, poll_date, chat_id, score, updated_at
+        FROM user_mood_logs
+        WHERE user_id = ? AND poll_date >= ? AND poll_date <= ?
+        ORDER BY poll_date ASC
+      `,
+      args: [String(userId), String(startDateIST), String(endDateIST)],
+    });
+    return (res.rows || []).map((r) => ({
+      user_id: String(r.user_id),
+      poll_date: String(r.poll_date),
+      chat_id: r.chat_id ? String(r.chat_id) : null,
+      score: Number(r.score),
+      updated_at: r.updated_at || null,
+    }));
+  } catch (err) {
+    console.error(`[Mood DB] getUserMoodLogsInRange error for ${userId}:`, err.message);
     return [];
   }
 }

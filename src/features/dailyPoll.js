@@ -4,8 +4,11 @@ import {
   upsertDailyPollSettings,
   markDailyPollSent,
   getAllEnabledDailyPolls,
+  saveDailyPollInstance,
+  getDailyPollInstance,
+  upsertUserMoodLog,
 } from '../db.js';
-import { ADMIN_ID } from '../admin/backup.js';
+import { ADMIN_ID, scheduleDebouncedBackup } from '../admin/backup.js';
 
 export const dailyPollComposer = new Composer();
 
@@ -17,8 +20,10 @@ const POLL_OPTIONS = [
   '-1 · bad day',
   '-2 · horrible news',
 ];
+const OPTION_SCORES = [2, 1, 0, -1, -2];
 
 let schedulerInterval = null;
+let schedulerBotRef = null;
 const sendingLocks = new Set();
 
 /**
@@ -165,6 +170,9 @@ export async function sendDailyPoll(api, chatId) {
     });
 
     await markDailyPollSent(idStr, istDate, sent.message_id);
+    if (sent?.poll?.id) {
+      await saveDailyPollInstance(sent.poll.id, idStr, istDate);
+    }
     return sent;
   } finally {
     sendingLocks.delete(idStr);
@@ -296,9 +304,44 @@ dailyPollComposer.callbackQuery(/^dp_now:(.+)$/, async (ctx) => {
   }
 });
 
+// ----------------- Poll Vote Capture (poll_answer) -----------------
+
+dailyPollComposer.on('poll_answer', async (ctx, next) => {
+  const pollAnswer = ctx.pollAnswer;
+  if (!pollAnswer || !pollAnswer.poll_id || !pollAnswer.user?.id) {
+    return next();
+  }
+
+  const instance = await getDailyPollInstance(pollAnswer.poll_id);
+  if (!instance) {
+    return next();
+  }
+
+  // Retracted vote (empty option_ids) -> ignore
+  if (!Array.isArray(pollAnswer.option_ids) || pollAnswer.option_ids.length === 0) {
+    return;
+  }
+
+  const optionIndex = Number(pollAnswer.option_ids[0]);
+  const score = OPTION_SCORES[optionIndex];
+  if (score === undefined) return;
+
+  await upsertUserMoodLog(
+    String(pollAnswer.user.id),
+    instance.poll_date,
+    instance.chat_id,
+    score
+  );
+
+  if (schedulerBotRef) {
+    scheduleDebouncedBackup(schedulerBotRef);
+  }
+});
+
 // ----------------- IST Scheduler -----------------
 
 export function startDailyPollScheduler(bot) {
+  schedulerBotRef = bot;
   if (schedulerInterval) {
     clearInterval(schedulerInterval);
   }

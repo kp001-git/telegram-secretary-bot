@@ -42,6 +42,7 @@ import {
   startCycleReminderScheduler,
   handleCyclePartnerDeepLink,
 } from './features/cycleTracker.js';
+import { registerMoodTracker } from './features/moodTracker.js';
 import {
   imposterComposer,
   handleImposterJoin,
@@ -869,6 +870,7 @@ bot.use(duelComposer);
 bot.use(unoComposer);
 bot.use(dailyPollComposer);
 registerCycleTracker(bot);
+registerMoodTracker(bot);
 
 // Inline Query & ChosenInlineResult Handlers for UNO
 bot.on('inline_query', handleUnoInlineQuery);
@@ -1385,6 +1387,7 @@ async function registerCommandsWithRetry(retries = 3) {
         { command: 'dailypoll', description: 'Configure daily Rate Today poll (Admin)' },
         { command: 'polltime', description: 'Set daily poll drop time in IST (Admin)' },
         { command: 'polltoggle', description: 'Toggle daily poll on/off (Admin)' },
+        { command: 'mood', description: 'View your personal mood report from daily polls' },
         { command: 'clear', description: 'Wipe chat memory context (Admin)' },
       ];
 
