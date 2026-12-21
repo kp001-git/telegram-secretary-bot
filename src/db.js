@@ -248,6 +248,15 @@ try {
 }
 
 await db.execute(`
+  CREATE TABLE IF NOT EXISTS broadcast_blacklist (
+    target_id TEXT PRIMARY KEY,
+    target_type TEXT NOT NULL,
+    reason TEXT,
+    updated_at TEXT
+  );
+`);
+
+await db.execute(`
   CREATE TABLE IF NOT EXISTS cycle_profiles (
     user_id TEXT PRIMARY KEY,
     avg_cycle_length INTEGER DEFAULT 28,
@@ -2574,6 +2583,7 @@ const BACKUP_TABLES = [
   'user_mood_logs',
   'kmk_polls',
   'kmk_votes',
+  'broadcast_blacklist',
   'cycle_profiles',
   'cycle_logs',
   'cycle_symptoms',
@@ -3523,19 +3533,68 @@ export async function getKmkLeaderboard(chatId, choice, limit = 10) {
   }
 }
 
-// ----------------- Admin Broadcast Target Aggregation -----------------
+// ----------------- Admin Broadcast Target Aggregation & Reachability -----------------
+
+export async function markBroadcastUnreachable(targetId, targetType, reason) {
+  try {
+    await db.execute({
+      sql: `
+        INSERT INTO broadcast_blacklist (target_id, target_type, reason, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(target_id) DO UPDATE SET
+          target_type = excluded.target_type,
+          reason = excluded.reason,
+          updated_at = excluded.updated_at
+      `,
+      args: [String(targetId), String(targetType), String(reason || 'unknown'), new Date().toISOString()],
+    });
+  } catch (err) {
+    console.error(`[Broadcast DB] markBroadcastUnreachable error for ${targetId}:`, err.message);
+  }
+}
+
+export async function clearBroadcastUnreachable(targetId) {
+  try {
+    await db.execute({
+      sql: 'DELETE FROM broadcast_blacklist WHERE target_id = ?',
+      args: [String(targetId)],
+    });
+  } catch {
+    // Non-blocking
+  }
+}
+
+export async function updateMigratedGroupId(oldChatId, newChatId) {
+  const oldId = String(oldChatId);
+  const newId = String(newChatId);
+  try {
+    // Update daily_poll_settings & keynes_active_chats safely
+    await db.execute({
+      sql: 'UPDATE OR IGNORE daily_poll_settings SET chat_id = ? WHERE chat_id = ?',
+      args: [newId, oldId],
+    }).catch(() => {});
+    await db.execute({
+      sql: 'UPDATE OR IGNORE keynes_active_chats SET chat_id = ? WHERE chat_id = ?',
+      args: [newId, oldId],
+    }).catch(() => {});
+
+    // Mark oldChatId unreachable and ensure newChatId is reachable
+    await markBroadcastUnreachable(oldId, 'group', 'migrated');
+    await clearBroadcastUnreachable(newId);
+  } catch (err) {
+    console.error(`[Broadcast DB] updateMigratedGroupId error (${oldId} -> ${newId}):`, err.message);
+  }
+}
 
 export async function getBroadcastTargets() {
   const backupChannelId = String(process.env.BACKUP_CHANNEL_ID || '-1004221944434');
   const userSet = new Set();
   const groupSet = new Set();
 
+  // Strictly target users who have interacted in a private DM
   const userQueries = [
-    'SELECT DISTINCT CAST(user_id AS TEXT) as id FROM bot_user_tracking WHERE user_id > 0',
-    'SELECT DISTINCT CAST(user_id AS TEXT) as id FROM bot_activity_logs WHERE user_id > 0',
+    "SELECT DISTINCT CAST(user_id AS TEXT) as id FROM bot_activity_logs WHERE chat_type = 'private' AND user_id > 0",
     'SELECT DISTINCT CAST(user_id AS TEXT) as id FROM cycle_profiles WHERE CAST(user_id AS INTEGER) > 0',
-    'SELECT DISTINCT CAST(user_id AS TEXT) as id FROM user_mood_logs WHERE CAST(user_id AS INTEGER) > 0',
-    'SELECT DISTINCT CAST(user_id AS TEXT) as id FROM user_economy WHERE user_id > 0',
   ];
 
   const groupQueries = [
@@ -3543,19 +3602,22 @@ export async function getBroadcastTargets() {
     'SELECT DISTINCT CAST(chat_id AS TEXT) as id FROM daily_poll_settings',
     'SELECT DISTINCT CAST(chat_id AS TEXT) as id FROM daily_poll_instances',
     'SELECT DISTINCT CAST(chat_id AS TEXT) as id FROM kmk_polls',
-    'SELECT DISTINCT CAST(chat_id AS TEXT) as id FROM bot_activity_logs WHERE chat_id IS NOT NULL',
+    "SELECT DISTINCT CAST(chat_id AS TEXT) as id FROM bot_activity_logs WHERE chat_id IS NOT NULL AND chat_type IN ('group', 'supergroup')",
     'SELECT DISTINCT CAST(chat_id AS TEXT) as id FROM shipping_candidates',
   ];
 
-  const [userResults, groupResults] = await Promise.all([
+  const [userResults, groupResults, blacklistRes] = await Promise.all([
     Promise.all(userQueries.map((sql) => db.execute(sql).catch(() => ({ rows: [] })))),
     Promise.all(groupQueries.map((sql) => db.execute(sql).catch(() => ({ rows: [] })))),
+    db.execute('SELECT target_id FROM broadcast_blacklist').catch(() => ({ rows: [] })),
   ]);
+
+  const blacklisted = new Set((blacklistRes.rows || []).map((r) => String(r.target_id)));
 
   for (const res of userResults) {
     for (const r of res.rows || []) {
       const id = String(r.id || '').trim();
-      if (/^\d+$/.test(id) && id !== '0' && id !== backupChannelId) {
+      if (/^\d+$/.test(id) && id !== '0' && id !== backupChannelId && !blacklisted.has(id)) {
         userSet.add(id);
       }
     }
@@ -3564,7 +3626,7 @@ export async function getBroadcastTargets() {
   for (const res of groupResults) {
     for (const r of res.rows || []) {
       const id = String(r.id || '').trim();
-      if (/^-\d+$/.test(id) && id !== backupChannelId) {
+      if (/^-\d+$/.test(id) && id !== backupChannelId && !blacklisted.has(id)) {
         groupSet.add(id);
       }
     }

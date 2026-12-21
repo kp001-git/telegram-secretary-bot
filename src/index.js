@@ -18,6 +18,7 @@ import {
   isKeynesEnabled,
   toggleKeynesDrop,
   recordShippingCandidate,
+  clearBroadcastUnreachable,
 } from './db.js';
 import { generateResponse, botMetrics } from './llm.js';
 import { keynesComposer, dropHourlyGames, restoreActiveGamesOnStartup } from './games/keynes.js';
@@ -848,7 +849,12 @@ registerBroadcastFeature(bot);
 // command, sticker, media, and reaction from a non-bot user is recorded as an active candidate.
 bot.use(async (ctx, next) => {
   try {
-    if (ctx.chat?.type === 'group' || ctx.chat?.type === 'supergroup') {
+    if (ctx.chat?.type === 'private') {
+      const user = ctx.from;
+      if (user && !user.is_bot) {
+        clearBroadcastUnreachable(String(user.id));
+      }
+    } else if (ctx.chat?.type === 'group' || ctx.chat?.type === 'supergroup') {
       const chatId = String(ctx.chat.id);
       trackActiveChat(chatId, ctx.chat.title || null, ctx.chat.type);
       const user = ctx.from;

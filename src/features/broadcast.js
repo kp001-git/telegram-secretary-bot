@@ -1,6 +1,10 @@
 import crypto from 'crypto';
 import { Composer, InlineKeyboard } from 'grammy';
-import { getBroadcastTargets } from '../db.js';
+import {
+  getBroadcastTargets,
+  markBroadcastUnreachable,
+  updateMigratedGroupId,
+} from '../db.js';
 
 const broadcastComposer = new Composer();
 
@@ -26,34 +30,85 @@ function cleanupExpiredBroadcasts() {
   }
 }
 
-async function sendToTarget(api, targetId, payload) {
-  const attempt = async () => {
-    if (payload.kind === 'copy') {
-      await api.copyMessage(targetId, payload.fromChatId, payload.messageId);
-    } else {
-      await api.sendMessage(targetId, payload.text, {
-        parse_mode: 'HTML',
-        link_preview_options: { is_disabled: true },
-        disable_web_page_preview: true,
-      });
-    }
-  };
+async function attemptSend(api, targetId, payload) {
+  if (payload.kind === 'copy') {
+    await api.copyMessage(targetId, payload.fromChatId, payload.messageId);
+  } else {
+    await api.sendMessage(targetId, payload.text, {
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      disable_web_page_preview: true,
+    });
+  }
+}
 
+async function deliverToTarget(api, targetId, targetType, payload, stats) {
   try {
-    await attempt();
-    return true;
+    await attemptSend(api, targetId, payload);
+    if (targetType === 'dm') stats.dmSent++;
+    else stats.grpSent++;
+    return;
   } catch (err) {
+    // 1. Handle supergroup migration (migrate_to_chat_id)
+    const migratedId = err?.parameters?.migrate_to_chat_id;
+    if (migratedId && targetType === 'group') {
+      const newChatId = String(migratedId);
+      await updateMigratedGroupId(targetId, newChatId);
+      try {
+        await attemptSend(api, newChatId, payload);
+        stats.grpSent++;
+        stats.grpMigrated++;
+        return;
+      } catch {
+        stats.grpOther++;
+        return;
+      }
+    }
+
+    // 2. Handle 429 rate limit
     const retryAfter = err?.parameters?.retry_after;
     if (err?.error_code === 429 && retryAfter) {
       await sleep((Number(retryAfter) + 1) * 1000);
       try {
-        await attempt();
-        return true;
-      } catch {
-        return false;
+        await attemptSend(api, targetId, payload);
+        if (targetType === 'dm') stats.dmSent++;
+        else stats.grpSent++;
+        return;
+      } catch (retryErr) {
+        err = retryErr;
       }
     }
-    return false;
+
+    // 3. Classify permanent failures & auto-prune
+    const desc = String(err?.description || err?.message || '').toLowerCase();
+
+    if (desc.includes("bot can't initiate conversation")) {
+      await markBroadcastUnreachable(targetId, targetType, 'no_dm');
+      stats.dmNeverStarted++;
+      stats.prunedCount++;
+    } else if (desc.includes('bot was blocked')) {
+      await markBroadcastUnreachable(targetId, targetType, 'blocked');
+      stats.dmBlocked++;
+      stats.prunedCount++;
+    } else if (desc.includes('user is deactivated') || desc.includes('chat not found')) {
+      await markBroadcastUnreachable(targetId, targetType, 'deactivated');
+      if (targetType === 'dm') stats.dmDeactivated++;
+      else stats.grpNotFound++;
+      stats.prunedCount++;
+    } else if (
+      desc.includes('bot was kicked') ||
+      desc.includes('not a member') ||
+      desc.includes('group chat was deleted') ||
+      desc.includes('not enough rights')
+    ) {
+      await markBroadcastUnreachable(targetId, targetType, 'kicked');
+      stats.grpKicked++;
+      stats.prunedCount++;
+    } else {
+      console.warn(`[Broadcast] Error sending to ${targetType} ${targetId}: ${err?.description || err?.message}`);
+      if (targetType === 'dm') stats.dmOther++;
+      else stats.grpOther++;
+    }
   }
 }
 
@@ -109,7 +164,7 @@ export function registerBroadcastFeature(bot) {
     const targetGroups = scope === 'dm' ? [] : groupIds;
 
     if (targetUsers.length === 0 && targetGroups.length === 0) {
-      return ctx.reply('No target DMs or groups found in database.');
+      return ctx.reply('No reachable target DMs or groups found in database.');
     }
 
     const token = crypto.randomBytes(4).toString('hex');
@@ -166,33 +221,47 @@ export function registerBroadcastFeature(bot) {
     ).catch(() => {});
 
     const startMs = Date.now();
-    let dmSent = 0;
-    let dmFailed = 0;
-    let grpSent = 0;
-    let grpFailed = 0;
+    const stats = {
+      dmSent: 0,
+      dmNeverStarted: 0,
+      dmBlocked: 0,
+      dmDeactivated: 0,
+      dmOther: 0,
+      grpSent: 0,
+      grpKicked: 0,
+      grpNotFound: 0,
+      grpMigrated: 0,
+      grpOther: 0,
+      prunedCount: 0,
+    };
 
     for (const uid of entry.userIds) {
-      const ok = await sendToTarget(bot.api, uid, entry);
-      if (ok) dmSent++;
-      else dmFailed++;
+      await deliverToTarget(bot.api, uid, 'dm', entry, stats);
       await sleep(50);
     }
 
     for (const gid of entry.groupIds) {
-      const ok = await sendToTarget(bot.api, gid, entry);
-      if (ok) grpSent++;
-      else grpFailed++;
+      await deliverToTarget(bot.api, gid, 'group', entry, stats);
       await sleep(50);
     }
 
+    const dmFailed = stats.dmNeverStarted + stats.dmBlocked + stats.dmDeactivated + stats.dmOther;
+    const grpFailed = stats.grpKicked + stats.grpNotFound + stats.grpOther;
     const elapsedSec = ((Date.now() - startMs) / 1000).toFixed(1);
 
     await ctx.editMessageText(
       [
         '<b>Broadcast Complete</b>',
         '─────────────────────────────',
-        `<b>DMs:</b> ${dmSent} sent / ${dmFailed} failed`,
-        `<b>Groups:</b> ${grpSent} sent / ${grpFailed} failed`,
+        `<b>DMs:</b> ${stats.dmSent} sent / ${dmFailed} failed`,
+        `  • Blocked: ${stats.dmBlocked} | Never started DM: ${stats.dmNeverStarted}`,
+        `  • Deactivated: ${stats.dmDeactivated} | Other: ${stats.dmOther}`,
+        '',
+        `<b>Groups:</b> ${stats.grpSent} sent / ${grpFailed} failed`,
+        `  • Kicked / No rights: ${stats.grpKicked} | Not found: ${stats.grpNotFound}`,
+        `  • Migrated &amp; retried: ${stats.grpMigrated} | Other: ${stats.grpOther}`,
+        '',
+        `<b>Auto-pruned:</b> ${stats.prunedCount} targets skipped in future broadcasts`,
         `<b>Time Taken:</b> ${elapsedSec}s`,
       ].join('\n'),
       { parse_mode: 'HTML' }
