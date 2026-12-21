@@ -218,6 +218,36 @@ try {
 }
 
 await db.execute(`
+  CREATE TABLE IF NOT EXISTS kmk_polls (
+    poll_id TEXT PRIMARY KEY,
+    chat_id TEXT NOT NULL,
+    target_user_id TEXT NOT NULL,
+    target_name TEXT,
+    target_username TEXT,
+    created_by TEXT,
+    created_at TEXT
+  );
+`);
+
+await db.execute(`
+  CREATE TABLE IF NOT EXISTS kmk_votes (
+    poll_id TEXT NOT NULL,
+    voter_id TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    target_user_id TEXT NOT NULL,
+    choice TEXT NOT NULL,
+    updated_at TEXT,
+    PRIMARY KEY (poll_id, voter_id)
+  );
+`);
+
+try {
+  await db.execute('CREATE INDEX IF NOT EXISTS idx_kmk_votes_chat_target_choice ON kmk_votes(chat_id, target_user_id, choice);');
+} catch {
+  // Index creation non-blocking
+}
+
+await db.execute(`
   CREATE TABLE IF NOT EXISTS cycle_profiles (
     user_id TEXT PRIMARY KEY,
     avg_cycle_length INTEGER DEFAULT 28,
@@ -2542,6 +2572,8 @@ const BACKUP_TABLES = [
   'daily_poll_settings',
   'daily_poll_instances',
   'user_mood_logs',
+  'kmk_polls',
+  'kmk_votes',
   'cycle_profiles',
   'cycle_logs',
   'cycle_symptoms',
@@ -3267,6 +3299,187 @@ export async function getUserMoodLogsInRange(userId, startDateIST, endDateIST) {
     }));
   } catch (err) {
     console.error(`[Mood DB] getUserMoodLogsInRange error for ${userId}:`, err.message);
+    return [];
+  }
+}
+
+// ----------------- Kiss, Marry or Kill (/kmk) Helpers -----------------
+
+export async function getRandomGroupMember(chatId, excludeUserId) {
+  const idStr = String(chatId);
+  const exclStr = excludeUserId ? String(excludeUserId) : null;
+
+  try {
+    const candidates = await getShippingCandidates(idStr);
+    const unique = new Map();
+    for (const c of candidates || []) {
+      const uid = String(c.userId || c.user_id || '');
+      if (!uid || uid === '0') continue;
+      unique.set(uid, {
+        user_id: uid,
+        first_name: c.firstName || c.first_name || 'Member',
+        username: c.username || null,
+      });
+    }
+
+    // Fallback to bot_activity_logs or user_mood_logs if shipping_candidates is sparse
+    if (unique.size < 2) {
+      const extraRes = await db.execute({
+        sql: `
+          SELECT DISTINCT CAST(user_id AS TEXT) as user_id, first_name, username
+          FROM bot_activity_logs
+          WHERE chat_id = ? AND user_id IS NOT NULL AND user_id > 0
+          LIMIT 50
+        `,
+        args: [idStr],
+      }).catch(() => ({ rows: [] }));
+
+      for (const r of extraRes.rows || []) {
+        const uid = String(r.user_id);
+        if (!unique.has(uid)) {
+          unique.set(uid, {
+            user_id: uid,
+            first_name: r.first_name || 'Member',
+            username: r.username || null,
+          });
+        }
+      }
+    }
+
+    let pool = Array.from(unique.values());
+    if (exclStr) {
+      const filtered = pool.filter((m) => m.user_id !== exclStr);
+      if (filtered.length > 0) {
+        pool = filtered;
+      } else {
+        return null;
+      }
+    }
+
+    if (pool.length === 0) return null;
+    return pool[Math.floor(Math.random() * pool.length)];
+  } catch (err) {
+    console.error(`[KMK DB] getRandomGroupMember error for ${idStr}:`, err.message);
+    return null;
+  }
+}
+
+export async function saveKmkPoll({ pollId, chatId, targetUserId, targetName, targetUsername, createdBy }) {
+  try {
+    await db.execute({
+      sql: `
+        INSERT INTO kmk_polls (poll_id, chat_id, target_user_id, target_name, target_username, created_by, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(poll_id) DO NOTHING
+      `,
+      args: [
+        String(pollId),
+        String(chatId),
+        String(targetUserId),
+        targetName || 'Member',
+        targetUsername || null,
+        createdBy ? String(createdBy) : null,
+        new Date().toISOString(),
+      ],
+    });
+  } catch (err) {
+    console.error(`[KMK DB] saveKmkPoll error for ${pollId}:`, err.message);
+  }
+}
+
+export async function getKmkPoll(pollId) {
+  try {
+    const res = await db.execute({
+      sql: 'SELECT poll_id, chat_id, target_user_id, target_name, target_username, created_by, created_at FROM kmk_polls WHERE poll_id = ? LIMIT 1',
+      args: [String(pollId)],
+    });
+    if (res.rows && res.rows.length > 0) {
+      const r = res.rows[0];
+      return {
+        poll_id: String(r.poll_id),
+        chat_id: String(r.chat_id),
+        target_user_id: String(r.target_user_id),
+        target_name: r.target_name || 'Member',
+        target_username: r.target_username || null,
+        created_by: r.created_by ? String(r.created_by) : null,
+        created_at: r.created_at || null,
+      };
+    }
+    return null;
+  } catch (err) {
+    console.error(`[KMK DB] getKmkPoll error for ${pollId}:`, err.message);
+    return null;
+  }
+}
+
+export async function upsertKmkVote({ pollId, voterId, chatId, targetUserId, choice }) {
+  try {
+    await db.execute({
+      sql: `
+        INSERT INTO kmk_votes (poll_id, voter_id, chat_id, target_user_id, choice, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(poll_id, voter_id) DO UPDATE SET
+          choice = excluded.choice,
+          updated_at = excluded.updated_at
+      `,
+      args: [
+        String(pollId),
+        String(voterId),
+        String(chatId),
+        String(targetUserId),
+        String(choice),
+        new Date().toISOString(),
+      ],
+    });
+  } catch (err) {
+    console.error(`[KMK DB] upsertKmkVote error for ${pollId}:`, err.message);
+  }
+}
+
+export async function deleteKmkVote(pollId, voterId) {
+  try {
+    await db.execute({
+      sql: 'DELETE FROM kmk_votes WHERE poll_id = ? AND voter_id = ?',
+      args: [String(pollId), String(voterId)],
+    });
+  } catch (err) {
+    console.error(`[KMK DB] deleteKmkVote error for ${pollId}:`, err.message);
+  }
+}
+
+export async function getKmkLeaderboard(chatId, choice, limit = 10) {
+  try {
+    const res = await db.execute({
+      sql: `
+        SELECT
+          v.target_user_id,
+          COUNT(*) as votes,
+          COALESCE(
+            (SELECT p.target_name FROM kmk_polls p
+             WHERE p.chat_id = v.chat_id AND p.target_user_id = v.target_user_id
+             ORDER BY p.created_at DESC LIMIT 1),
+            'Member'
+          ) as target_name,
+          (SELECT p.target_username FROM kmk_polls p
+           WHERE p.chat_id = v.chat_id AND p.target_user_id = v.target_user_id
+           ORDER BY p.created_at DESC LIMIT 1) as target_username
+        FROM kmk_votes v
+        WHERE v.chat_id = ? AND v.choice = ?
+        GROUP BY v.target_user_id
+        ORDER BY votes DESC
+        LIMIT ?
+      `,
+      args: [String(chatId), String(choice), Number(limit)],
+    });
+
+    return (res.rows || []).map((r) => ({
+      target_user_id: String(r.target_user_id),
+      votes: Number(r.votes || 0),
+      target_name: r.target_name || 'Member',
+      target_username: r.target_username || null,
+    }));
+  } catch (err) {
+    console.error(`[KMK DB] getKmkLeaderboard error for ${chatId}:`, err.message);
     return [];
   }
 }

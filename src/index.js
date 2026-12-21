@@ -43,6 +43,7 @@ import {
   handleCyclePartnerDeepLink,
 } from './features/cycleTracker.js';
 import { registerMoodTracker } from './features/moodTracker.js';
+import { registerKmkFeature } from './features/kmk.js';
 import {
   imposterComposer,
   handleImposterJoin,
@@ -871,6 +872,7 @@ bot.use(unoComposer);
 bot.use(dailyPollComposer);
 registerCycleTracker(bot);
 registerMoodTracker(bot);
+registerKmkFeature(bot);
 
 // Inline Query & ChosenInlineResult Handlers for UNO
 bot.on('inline_query', handleUnoInlineQuery);
@@ -1396,16 +1398,22 @@ async function registerCommandsWithRetry(retries = 3) {
         { command: 'cycle', description: 'Private menstrual cycle tracker (DM only)' },
       ];
 
+      const groupCommands = [
+        ...commands,
+        { command: 'kmk', description: 'Play Kiss, Marry or Kill on a random group member' },
+        { command: 'kmkboard', description: 'Group Kiss, Marry & Kill leaderboard' },
+      ];
+
       await bot.api.setMyCommands(commands, {
         scope: { type: 'default' },
       });
       await bot.api.setMyCommands(privateCommands, {
         scope: { type: 'all_private_chats' },
       });
-      await bot.api.setMyCommands(commands, {
+      await bot.api.setMyCommands(groupCommands, {
         scope: { type: 'all_chat_administrators' },
       });
-      await bot.api.setMyCommands(commands, {
+      await bot.api.setMyCommands(groupCommands, {
         scope: { type: 'all_group_chats' },
       });
       await bot.api.setMyCommands(
