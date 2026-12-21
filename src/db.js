@@ -3305,7 +3305,36 @@ export async function getUserMoodLogsInRange(userId, startDateIST, endDateIST) {
 
 // ----------------- Kiss, Marry or Kill (/kmk) Helpers -----------------
 
-export async function getRandomGroupMember(chatId, excludeUserId) {
+export async function getRecentKmkTargetIds(chatId, limit = 5) {
+  try {
+    const res = await db.execute({
+      sql: `
+        SELECT target_user_id
+        FROM kmk_polls
+        WHERE chat_id = ?
+        ORDER BY created_at DESC
+        LIMIT ?
+      `,
+      args: [String(chatId), Number(limit)],
+    });
+
+    const seen = new Set();
+    const ordered = [];
+    for (const r of res.rows || []) {
+      const tid = String(r.target_user_id || '');
+      if (tid && !seen.has(tid)) {
+        seen.add(tid);
+        ordered.push(tid);
+      }
+    }
+    return ordered;
+  } catch (err) {
+    console.error(`[KMK DB] getRecentKmkTargetIds error for ${chatId}:`, err.message);
+    return [];
+  }
+}
+
+export async function getRandomGroupMember(chatId, excludeUserId, cooldownIds = []) {
   const idStr = String(chatId);
   const exclStr = excludeUserId ? String(excludeUserId) : null;
 
@@ -3322,7 +3351,7 @@ export async function getRandomGroupMember(chatId, excludeUserId) {
       });
     }
 
-    // Fallback to bot_activity_logs or user_mood_logs if shipping_candidates is sparse
+    // Fallback to bot_activity_logs if shipping_candidates is sparse
     if (unique.size < 2) {
       const extraRes = await db.execute({
         sql: `
@@ -3346,17 +3375,27 @@ export async function getRandomGroupMember(chatId, excludeUserId) {
       }
     }
 
-    let pool = Array.from(unique.values());
-    if (exclStr) {
-      const filtered = pool.filter((m) => m.user_id !== exclStr);
-      if (filtered.length > 0) {
-        pool = filtered;
-      } else {
-        return null;
-      }
+    const basePool = Array.from(unique.values()).filter(
+      (m) => !exclStr || m.user_id !== exclStr
+    );
+    if (basePool.length === 0) return null;
+
+    const cooldownSet = new Set((cooldownIds || []).map(String));
+
+    // Tier 1: Exclude requester AND all recent cooldownIds
+    let pool = basePool.filter((m) => !cooldownSet.has(m.user_id));
+
+    // Tier 2: If empty, exclude requester AND only the most recent target (cooldownIds[0])
+    if (pool.length === 0 && cooldownIds && cooldownIds.length > 0) {
+      const lastTarget = String(cooldownIds[0]);
+      pool = basePool.filter((m) => m.user_id !== lastTarget);
     }
 
-    if (pool.length === 0) return null;
+    // Tier 3: If still empty (e.g., 2-person group), fall back to excluding just requester
+    if (pool.length === 0) {
+      pool = basePool;
+    }
+
     return pool[Math.floor(Math.random() * pool.length)];
   } catch (err) {
     console.error(`[KMK DB] getRandomGroupMember error for ${idStr}:`, err.message);

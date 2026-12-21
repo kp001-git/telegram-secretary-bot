@@ -1,5 +1,6 @@
 import { Composer, InlineKeyboard } from 'grammy';
 import {
+  getRecentKmkTargetIds,
   getRandomGroupMember,
   saveKmkPoll,
   getKmkPoll,
@@ -101,7 +102,8 @@ export function registerKmkFeature(bot) {
 
     const chatId = String(ctx.chat.id);
     const requesterId = ctx.from?.id ? String(ctx.from.id) : null;
-    const target = await getRandomGroupMember(chatId, requesterId);
+    const recentTargets = await getRecentKmkTargetIds(chatId, 5);
+    const target = await getRandomGroupMember(chatId, requesterId, recentTargets);
 
     if (!target) {
       return ctx.reply("I haven't seen enough members chat in this group yet! Talk a bit and try again.");
