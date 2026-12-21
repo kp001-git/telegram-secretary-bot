@@ -3467,9 +3467,7 @@ export async function upsertKmkVote({ pollId, voterId, chatId, targetUserId, cho
       sql: `
         INSERT INTO kmk_votes (poll_id, voter_id, chat_id, target_user_id, choice, updated_at)
         VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(poll_id, voter_id) DO UPDATE SET
-          choice = excluded.choice,
-          updated_at = excluded.updated_at
+        ON CONFLICT(poll_id, voter_id) DO NOTHING
       `,
       args: [
         String(pollId),

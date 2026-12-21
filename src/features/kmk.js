@@ -5,7 +5,6 @@ import {
   saveKmkPoll,
   getKmkPoll,
   upsertKmkVote,
-  deleteKmkVote,
   getKmkLeaderboard,
 } from '../db.js';
 import { scheduleDebouncedBackup } from '../admin/backup.js';
@@ -122,6 +121,7 @@ export function registerKmkFeature(bot) {
     const sent = await ctx.replyWithPoll('🦋 Kiss, Marry or Kill?', buildPollOptions(), {
       is_anonymous: false,
       allows_multiple_answers: false,
+      allows_revoting: false,
     });
 
     if (sent?.poll?.id) {
@@ -188,8 +188,6 @@ export function registerKmkFeature(bot) {
 
     const voterId = String(pollAnswer.user.id);
     if (!Array.isArray(pollAnswer.option_ids) || pollAnswer.option_ids.length === 0) {
-      await deleteKmkVote(pollAnswer.poll_id, voterId);
-      scheduleDebouncedBackup(bot);
       return;
     }
 
