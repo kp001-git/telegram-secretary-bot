@@ -21,6 +21,7 @@ import {
   clearBroadcastUnreachable,
 } from './db.js';
 import { generateResponse, botMetrics } from './llm.js';
+import { markdownToTelegramHtml } from './utils/telegramHtml.js';
 import { keynesComposer, dropHourlyGames, restoreActiveGamesOnStartup } from './games/keynes.js';
 import { quizComposer } from './games/quiz.js';
 import { wordSeekComposer } from './games/wordseek.js';
@@ -1326,22 +1327,41 @@ async function handleIncomingMessage(ctx, isBusiness = false) {
       replyOptions.business_connection_id = message.business_connection_id;
     }
 
-    const chunks = splitMessage(aiReply, 4000);
+    const chunks = splitMessage(aiReply, 3500);
 
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i];
+      const htmlChunk = markdownToTelegramHtml(chunk);
       const isFirst = i === 0;
 
       const currentOptions = {
         ...replyOptions,
+        parse_mode: 'HTML',
         ...(isFirst && message.message_id ? { reply_parameters: { message_id: message.message_id } } : {}),
       };
 
       try {
-        await ctx.api.sendMessage(chatId, chunk, currentOptions);
+        await ctx.api.sendMessage(chatId, htmlChunk, currentOptions);
       } catch (replyError) {
-        // Fallback without reply_parameters if the original message was deleted or inaccessible
-        await ctx.api.sendMessage(chatId, chunk, replyOptions);
+        const desc = String(replyError?.description || replyError?.message || '');
+        if (desc.includes("can't parse entities")) {
+          console.warn('[Telegram HTML Fallback] Entity parse error, retrying plain text:', desc);
+          const plainOptions = {
+            ...replyOptions,
+            ...(isFirst && message.message_id ? { reply_parameters: { message_id: message.message_id } } : {}),
+          };
+          await ctx.api.sendMessage(chatId, chunk, plainOptions).catch(async () => {
+            await ctx.api.sendMessage(chatId, chunk, replyOptions);
+          });
+        } else {
+          // Fallback without reply_parameters if original message was deleted/inaccessible
+          try {
+            await ctx.api.sendMessage(chatId, htmlChunk, { ...replyOptions, parse_mode: 'HTML' });
+          } catch (fallbackErr) {
+            console.warn('[Telegram HTML Fallback] Retrying plain text:', fallbackErr?.description || fallbackErr?.message);
+            await ctx.api.sendMessage(chatId, chunk, replyOptions);
+          }
+        }
       }
     }
   } catch (error) {
