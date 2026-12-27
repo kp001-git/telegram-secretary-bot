@@ -15,6 +15,10 @@ const wordhuntComposer = new Composer();
 // Active Word Hunt sessions: string(chatId) -> session
 const activeWordHuntGames = new Map();
 
+// Anti-repeat word history: `${chatId}:${themeKey}` -> string[] (last ~24 words)
+const recentWordsByChatTheme = new Map();
+const MAX_RECENT_WORDS = 24;
+
 const GRID_SIZE = 10;
 const ROUND_DURATION_SEC = 400;
 const WARNING_AT_SEC = 100;
@@ -249,14 +253,30 @@ async function startWordHuntRound(ctx, bot, themeInput, hardMode = false) {
     return ctx.reply('Unknown theme. Use /wordhuntthemes to browse available themes.');
   }
 
-  const { grid, words } = generateWordHuntBoard(theme.words, hardMode);
+  // Anti-repeat word selection per chat + theme
+  const cacheKey = `${chatId}:${theme.key}`;
+  const recentList = recentWordsByChatTheme.get(cacheKey) || [];
+  const recentSet = new Set(recentList);
+  let candidateWords = theme.words.filter((w) => !recentSet.has(w.toUpperCase()));
+
+  if (candidateWords.length < 12) {
+    recentWordsByChatTheme.delete(cacheKey);
+    candidateWords = theme.words;
+  }
+
+  const { grid, words } = generateWordHuntBoard(candidateWords, hardMode);
   if (words.length < 4) {
     return ctx.reply('Could not generate a grid right now. Please try again.');
   }
 
+  const prevRecent = recentWordsByChatTheme.get(cacheKey) || [];
+  const updatedRecent = [...prevRecent, ...words.map((w) => w.word)].slice(-MAX_RECENT_WORDS);
+  recentWordsByChatTheme.set(cacheKey, updatedRecent);
+
   const endsAt = Date.now() + ROUND_DURATION_SEC * 1000;
   const session = {
     chatId,
+    startedBy: ctx.from?.id ? String(ctx.from.id) : null,
     chatObj: ctx.chat,
     themeKey: theme.key,
     themeLabel: theme.label,
@@ -300,6 +320,15 @@ async function startWordHuntRound(ctx, bot, themeInput, hardMode = false) {
   }, ROUND_DURATION_SEC * 1000);
 }
 
+function buildThemesKeyboard() {
+  const keyboard = new InlineKeyboard();
+  THEME_KEYS.forEach((key, idx) => {
+    keyboard.text(WORDHUNT_THEMES[key].label, `wh:theme:${key}`);
+    if ((idx + 1) % 2 === 0) keyboard.row();
+  });
+  return keyboard;
+}
+
 export function registerWordHuntFeature(bot) {
   wordhuntComposer.command('wordhunt', async (ctx) => {
     const arg = (ctx.match || '').trim();
@@ -312,15 +341,9 @@ export function registerWordHuntFeature(bot) {
   });
 
   wordhuntComposer.command('wordhuntthemes', async (ctx) => {
-    const keyboard = new InlineKeyboard();
-    THEME_KEYS.forEach((key, idx) => {
-      keyboard.text(WORDHUNT_THEMES[key].label, `wh:theme:${key}`);
-      if ((idx + 1) % 2 === 0) keyboard.row();
-    });
-
     await ctx.reply('<b>Choose a Word Hunt Theme:</b>', {
       parse_mode: 'HTML',
-      reply_markup: keyboard,
+      reply_markup: buildThemesKeyboard(),
     });
   });
 
@@ -361,21 +384,24 @@ export function registerWordHuntFeature(bot) {
   });
 
   wordhuntComposer.command('wordhuntend', async (ctx) => {
+    const chatId = String(ctx.chat.id);
+    const session = activeWordHuntGames.get(chatId);
+    if (!session) {
+      return ctx.reply('No active Word Hunt game in this chat.');
+    }
+
     const isPrivate = ctx.chat?.type === 'private';
-    if (!isPrivate) {
+    const isHost = session.startedBy && String(ctx.from?.id) === session.startedBy;
+    if (!isPrivate && !isHost) {
       const allowed = await isGroupAdmin(ctx);
       if (!allowed) {
-        return ctx.reply('Only group admins can end a Word Hunt round early.');
+        return ctx.reply('Only the game host or group admins can end a Word Hunt round early.');
       }
-    }
-    const chatId = String(ctx.chat.id);
-    if (!activeWordHuntGames.has(chatId)) {
-      return ctx.reply('No active Word Hunt game in this chat.');
     }
     await finishWordHuntGame(bot, chatId, 'ended');
   });
 
-  wordhuntComposer.command('wordhuntboard', async (ctx) => {
+  wordhuntComposer.command('wordhuntlb', async (ctx) => {
     if (ctx.chat?.type === 'private') {
       const rows = await getWordHuntGlobalLeaderboard(10);
       if (!rows || rows.length === 0) {
@@ -438,11 +464,45 @@ export function registerWordHuntFeature(bot) {
     await ctx.reply('Word Hunt scores for this group have been reset.');
   });
 
-  // Inline callbacks
+  // Inline callbacks: Two-step Theme -> Mode Picker
   wordhuntComposer.callbackQuery(/^wh:theme:([a-z0-9_]+)$/, async (ctx) => {
     const themeKey = ctx.match[1];
+    const theme = WORDHUNT_THEMES[themeKey];
+    if (!theme) {
+      return ctx.answerCallbackQuery({ text: 'Theme not found.', show_alert: true });
+    }
+
     await ctx.answerCallbackQuery();
-    await startWordHuntRound(ctx, bot, themeKey, false);
+    const keyboard = new InlineKeyboard()
+      .text('🟢 Easy', `wh:start:${themeKey}:easy`)
+      .text('🔴 Hard', `wh:start:${themeKey}:hard`)
+      .row()
+      .text('⬅️ Back to Themes', 'wh:themes');
+
+    await ctx
+      .editMessageText(`<b>Theme: ${escapeHtml(theme.label)}</b> — Choose difficulty:`, {
+        parse_mode: 'HTML',
+        reply_markup: keyboard,
+      })
+      .catch(() => {});
+  });
+
+  wordhuntComposer.callbackQuery('wh:themes', async (ctx) => {
+    await ctx.answerCallbackQuery();
+    await ctx
+      .editMessageText('<b>Choose a Word Hunt Theme:</b>', {
+        parse_mode: 'HTML',
+        reply_markup: buildThemesKeyboard(),
+      })
+      .catch(() => {});
+  });
+
+  wordhuntComposer.callbackQuery(/^wh:start:([a-z0-9_]+):(easy|hard)$/, async (ctx) => {
+    const themeKey = ctx.match[1];
+    const hardMode = ctx.match[2] === 'hard';
+    await ctx.answerCallbackQuery();
+    await ctx.deleteMessage().catch(() => {});
+    await startWordHuntRound(ctx, bot, themeKey, hardMode);
   });
 
   wordhuntComposer.callbackQuery(/^wh:new:(easy|hard)$/, async (ctx) => {
@@ -454,6 +514,20 @@ export function registerWordHuntFeature(bot) {
   wordhuntComposer.callbackQuery(/^wh:board:(.+)$/, async (ctx) => {
     const targetChatId = ctx.match[1];
     await ctx.answerCallbackQuery();
+
+    if (ctx.chat?.type === 'private' || Number(targetChatId) > 0) {
+      const rows = await getWordHuntGlobalLeaderboard(10);
+      if (!rows || rows.length === 0) {
+        return ctx.reply('No global Word Hunt scores recorded yet.');
+      }
+      const lines = rows.map(
+        (r, i) => `${i + 1}. <b>${escapeHtml(r.display_name || 'Player')}</b> — ${r.points} pts (${r.words_found} words, ${r.games_won} wins)`
+      );
+      return ctx.reply(['<b>🌍 Word Hunt Global Leaderboard</b>', '─────────────────────────────', ...lines].join('\n'), {
+        parse_mode: 'HTML',
+      });
+    }
+
     const rows = await getWordHuntGroupLeaderboard(targetChatId, 10);
     if (!rows || rows.length === 0) {
       return ctx.reply('No Word Hunt scores recorded in this group yet.');
@@ -509,7 +583,8 @@ export function registerWordHuntFeature(bot) {
       session.comboCount = 1;
     }
 
-    const basePts = guess.length * 10;
+    const rawBase = guess.length * 10;
+    const basePts = session.hardMode ? Math.round(rawBase * 1.25) : rawBase;
     const comboBonus = session.comboCount > 1 ? (session.comboCount - 1) * 5 : 0;
     const totalPts = basePts + comboBonus;
 

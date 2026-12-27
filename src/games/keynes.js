@@ -886,7 +886,7 @@ async function renderLeaderboard(chatId, viewMode = 'group') {
   if (!rows || rows.length === 0) {
     const emptyText = [
       `✦ <b>KEYNES LEADERBOARD — ${scopeLabel}</b>`,
-      `<blockquote>No games recorded in this ${isGroup ? 'group' : 'board'} yet. Start one with /johnmay!</blockquote>`,
+      `<blockquote>No games recorded in this ${isGroup ? 'group' : 'board'} yet. Start one with /keynes!</blockquote>`,
       '',
       '<i>Switch views with the buttons below.</i>',
       '',
@@ -974,7 +974,7 @@ function scheduleLobbyUpdate(session, api, botUsername) {
 /**
  * 1. /johnmay or /duel /bet: Start a new Keynesian Beauty Contest (Casual or Duel Bet)
  */
-keynesComposer.command(['johnmay', 'duel', 'bet'], async (ctx) => {
+keynesComposer.command('keynes', async (ctx) => {
   const chatId = ctx.chat.id;
 
   // Check if an open game already exists in this chat
@@ -1075,7 +1075,7 @@ keynesComposer.command('start', async (ctx, next) => {
 
     if (!session) {
       await ctx.reply(
-        '✦ <b>KEYNES</b>\n<blockquote>⚠️ <b>This game session has expired or is no longer active.</b>\nLook out for the next hourly drop or start a new game with /johnmay!</blockquote>',
+        '✦ <b>KEYNES</b>\n<blockquote>⚠️ <b>This game session has expired or is no longer active.</b>\nLook out for the next hourly drop or start a new game with /keynes!</blockquote>',
         {
           parse_mode: 'HTML',
           link_preview_options: { is_disabled: true },
@@ -1382,9 +1382,9 @@ keynesComposer.callbackQuery(/^keynes_lb:(group|world):(.+)$/, async (ctx) => {
 });
 
 /**
- * 7. Leaderboard Flow (/johnmayLeaderboard or /johnmayleaderboard)
+ * 7. Leaderboard Flow (/keyneslb)
  */
-keynesComposer.command(['johnmayleaderboard', 'johnmayLeaderboard'], async (ctx) => {
+keynesComposer.command('keyneslb', async (ctx) => {
   const chatId = ctx.chat?.id ? String(ctx.chat.id) : null;
   const isPrivate = ctx.chat?.type === 'private';
   const defaultView = isPrivate ? 'world' : 'group';

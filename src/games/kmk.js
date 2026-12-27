@@ -96,7 +96,7 @@ export function registerKmkFeature(bot) {
   // /kmk (Group chats only)
   kmkComposer.command('kmk', async (ctx) => {
     if (ctx.chat?.type !== 'group' && ctx.chat?.type !== 'supergroup') {
-      return ctx.reply('🎮 /kmk and /kmkboard only work inside group chats!');
+      return ctx.reply('🎮 /kmk and /kmklb only work inside group chats!');
     }
 
     const chatId = String(ctx.chat.id);
@@ -140,7 +140,7 @@ export function registerKmkFeature(bot) {
   // /kmkboard (Group chats only)
   kmkComposer.command('kmkboard', async (ctx) => {
     if (ctx.chat?.type !== 'group' && ctx.chat?.type !== 'supergroup') {
-      return ctx.reply('🎮 /kmk and /kmkboard only work inside group chats!');
+      return ctx.reply('🎮 /kmk and /kmklb only work inside group chats!');
     }
 
     const chatId = String(ctx.chat.id);

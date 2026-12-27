@@ -620,7 +620,7 @@ export async function endWordSeekGame(ctx) {
 
 // ----------------- Command & Callback Handlers -----------------
 
-wordSeekComposer.command(['endwordseek', 'endws', 'stopws'], async (ctx) => {
+wordSeekComposer.command('wordseekend', async (ctx) => {
   await endWordSeekGame(ctx);
 });
 
@@ -636,7 +636,7 @@ wordSeekComposer.command('new6', async (ctx) => {
   await startWordSeekGame(ctx, 6);
 });
 
-wordSeekComposer.command(['seeklb', 'wsboard'], async (ctx) => {
+wordSeekComposer.command('wordseeklb', async (ctx) => {
   const chatId = ctx.chat?.id ? String(ctx.chat.id) : null;
   const isPrivate = ctx.chat?.type === 'private';
   const defaultScope = isPrivate ? 'global' : 'chat';

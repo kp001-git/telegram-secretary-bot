@@ -1528,16 +1528,16 @@ export async function handleCancelImposter(ctx) {
 
 // ----------------- Command & Lobby Callback Listeners -----------------
 
-imposterComposer.command(['imposter', 'imp', 'undercover', 'uc', 'spyfall'], async (ctx) => {
+imposterComposer.command('imposter', async (ctx) => {
   await startImposterLobby(ctx);
 });
 
-imposterComposer.command(['startimposter', 'impstart'], async (ctx) => {
+imposterComposer.command('imposterstart', async (ctx) => {
   if (ctx.chat?.type === 'private') return;
   await handleStartImposter(ctx);
 });
 
-imposterComposer.command(['endimposter', 'stopimposter', 'cancelgame', 'uccancel', 'impcancel'], async (ctx) => {
+imposterComposer.command('imposterend', async (ctx) => {
   if (ctx.chat?.type === 'private') return;
   await handleCancelImposter(ctx);
 });

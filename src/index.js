@@ -335,25 +335,34 @@ async function executeHelp(ctx) {
     '─────────────────────────────',
     '<b>GAMES</b>',
     '• /uno [wager] ── Open multiplayer UNO game lobby',
-    '• /joinuno ── Join open UNO lobby or match',
-    '• /startuno ── Start UNO match (Admin/Host)',
-    '• /leaveuno ── Leave UNO lobby or match',
+    '• /unojoin ── Join open UNO lobby or match',
+    '• /unostart ── Start UNO match (Admin/Host)',
+    '• /unoleave ── Leave UNO lobby or match',
     '• /unolb ── Group UNO leaderboard (Wins & Win %)',
     '• /unomodes ── UNO game modes & rules',
     '• /unosettings ── Configure group UNO settings',
     '• /unonotify ── Toggle notifications for new UNO games',
-    '• /killuno ── Terminate active UNO game (Admin/Host)',
-    '• /kickuno ── Kick AFK player from UNO (Admin/Host)',
-    '• /skipuno ── Force-skip current UNO turn (Admin/Host)',
+    '• /unoend ── Terminate active UNO game (Admin/Host)',
+    '• /unokick ── Kick AFK player from UNO (Admin/Host)',
+    '• /unoskip ── Force-skip current UNO turn (Admin/Host)',
     '• /imposter ── Open a new Imposter game lobby',
-    '• /startimposter ── Start the open Imposter lobby (Admin/Host)',
-    '• /endimposter ── Cancel or end active Imposter game (Admin/Host)',
+    '• /imposterstart ── Start the open Imposter lobby (Admin/Host)',
+    '• /imposterend ── Cancel or end active Imposter game (Admin/Host)',
     '• /new4 · /new5 · /new6 ── Word Seek arenas',
-    '• /endwordseek ── End current Word Seek game (Admin/Host)',
-    '• /seeklb ── Word Seek leaderboard',
-    '• /johnmay ── Keynesian average arena',
+    '• /wordseekend ── End current Word Seek game (Admin/Host)',
+    '• /wordseeklb ── Word Seek leaderboard',
+    '• /wordhunt ── Start Easy mode Word Hunt',
+    '• /wordhunthard ── Start Hard mode Word Hunt',
+    '• /wordhuntthemes ── Browse Word Hunt themes',
+    '• /wordhuntend ── End active Word Hunt game',
+    '• /wordhuntlb ── Word Hunt leaderboard',
+    '• /keynes ── Keynesian average arena',
+    '• /keyneslb ── Keynesian leaderboard',
     '• /quiz ── Multi-round trivia arena',
-    '• /roulette (or /rr) ── 1v1 Russian Roulette Bits duel',
+    '• /quizlb ── Quiz leaderboard',
+    '• /roulette ── 1v1 Russian Roulette Bits duel',
+    '• /kmk ── Kiss, Marry or Kill poll',
+    '• /kmklb ── Kiss, Marry or Kill leaderboard',
     '• /couple ── Reveal or roll today\'s Couple of the Day (resets at midnight)',
     '• /shipping ── Ship two random available members anytime',
     '• /last ── Last chosen couples',
@@ -370,7 +379,7 @@ async function executeHelp(ctx) {
     '• /polltime &lt;time&gt; ── Set daily poll drop time in IST (Admin)',
     '• /polltoggle ── Toggle daily poll on/off (Admin)',
     '• /toggle [duration] ── Pause or resume auto-responses',
-    '• /togglekeynes ── Toggle hourly Keynesian drops on/off',
+    '• /keynestoggle ── Toggle hourly Keynesian drops on/off',
     '• /clear ── Reset conversation context',
     '',
     DEV_FOOTER,
@@ -581,7 +590,7 @@ async function executeToggleKeynes(ctx) {
       '─────────────────────────────',
       'Hourly drops will now trigger automatically in this chat.',
       '',
-      '<i>Run /togglekeynes again to disable.</i>',
+      '<i>Run /keynestoggle again to disable.</i>',
     ].join('\n');
     await sendReply(ctx, text, { parse_mode: 'HTML' });
   } else {
@@ -590,7 +599,7 @@ async function executeToggleKeynes(ctx) {
       '─────────────────────────────',
       'Hourly drops have been paused for this chat.',
       '',
-      '<i>Run /togglekeynes to re-enable.</i>',
+      '<i>Run /keynestoggle to re-enable.</i>',
     ].join('\n');
     await sendReply(ctx, text, { parse_mode: 'HTML' });
   }
@@ -791,7 +800,7 @@ async function renderEconomyLeaderboardCard(chatId, viewMode = 'group') {
       '<blockquote>',
       `🏆 <b>KAEL WEALTH RANKING — ${scopeLabel}</b>`,
       '━━━━━━━━━━━━━━━━━━━━━',
-      `No recorded player wealth in this ${isGroup ? 'group' : 'board'} yet. Play /johnmay or /quiz to earn!`,
+      `No recorded player wealth in this ${isGroup ? 'group' : 'board'} yet. Play /keynes or /quiz to earn!`,
       '━━━━━━━━━━━━━━━━━━━━━',
       '</blockquote>',
       '',
@@ -894,9 +903,9 @@ bot.command('start', executeStart);
 bot.command('daily', executeDaily);
 bot.command('about', executeAbout);
 bot.command('help', executeHelp);
-bot.command(['bits', 'balance'], executeBits);
+bot.command('bits', executeBits);
 bot.command('give', executeGive);
-bot.command(['rich', 'topbits'], executeRich);
+bot.command('rich', executeRich);
 
 // Callback query listener for Economy Leaderboard view toggle
 bot.callbackQuery(/^bits_lb:(group|world):(.+)$/, async (ctx) => {
@@ -1143,7 +1152,7 @@ async function executeDaily(ctx) {
   }
 }
 
-bot.command(['togglekeynes', 'keynesdrop'], executeToggleKeynes);
+bot.command('keynestoggle', executeToggleKeynes);
 bot.command('status', executeStatus);
 bot.command('toggle', executeToggle);
 bot.command('clear', createAdminCommandHandler(executeClear));
@@ -1393,36 +1402,41 @@ async function registerCommandsWithRetry(retries = 3) {
         { command: 'rich', description: 'Wealth ranking leaderboard' },
         { command: 'daily', description: 'Claim 24-hour bonus' },
         { command: 'uno', description: 'Open multiplayer UNO game lobby' },
-        { command: 'joinuno', description: 'Join current UNO game' },
-        { command: 'startuno', description: 'Start open UNO lobby (Admin/Host)' },
+        { command: 'unojoin', description: 'Join current UNO game' },
+        { command: 'unostart', description: 'Start open UNO lobby (Admin/Host)' },
         { command: 'unolb', description: 'Group UNO leaderboard (Wins & Win %)' },
         { command: 'unomodes', description: 'UNO game modes & rules' },
         { command: 'unosettings', description: 'Configure group UNO settings' },
-        { command: 'killuno', description: 'End current UNO game (Admin/Host)' },
+        { command: 'unoend', description: 'End current UNO game (Admin/Host)' },
         { command: 'imposter', description: 'Open a new Imposter game lobby' },
-        { command: 'startimposter', description: 'Start the open Imposter lobby (Admin/Host)' },
-        { command: 'endimposter', description: 'Cancel or end active Imposter game (Admin/Host)' },
+        { command: 'imposterstart', description: 'Start the open Imposter lobby (Admin/Host)' },
+        { command: 'imposterend', description: 'Cancel or end active Imposter game (Admin/Host)' },
         { command: 'new4', description: '4-letter Word Seek match' },
         { command: 'new5', description: '5-letter Word Seek match' },
         { command: 'new6', description: '6-letter Word Seek match' },
-        { command: 'endwordseek', description: 'End current Word Seek game (Admin/Host)' },
-        { command: 'seeklb', description: 'Word Seek leaderboard' },
-        { command: 'johnmay', description: 'Start Keynesian average contest' },
+        { command: 'wordseekend', description: 'End current Word Seek game (Admin/Host)' },
+        { command: 'wordseeklb', description: 'Word Seek leaderboard' },
+        { command: 'keynes', description: 'Start Keynesian average contest' },
+        { command: 'keyneslb', description: 'Keynesian leaderboard' },
         { command: 'quiz', description: 'Start trivia contest arena' },
+        { command: 'quizlb', description: 'Quiz leaderboard' },
         { command: 'roulette', description: '1v1 Russian Roulette Bits duel' },
         { command: 'couple', description: "Reveal or roll today's Couple of the Day" },
         { command: 'shipping', description: 'Ship two random available members anytime' },
         { command: 'last', description: 'Last chosen couples' },
         { command: 'mystats', description: 'Your shipping stats' },
         { command: 'toggle', description: 'Toggle quiet mode (e.g. /toggle 15m, /toggle 2h)' },
-        { command: 'togglekeynes', description: 'Toggle hourly Keynesian drops on/off' },
+        { command: 'keynestoggle', description: 'Toggle hourly Keynesian drops on/off' },
         { command: 'dailypoll', description: 'Configure daily Rate Today poll (Admin)' },
         { command: 'polltime', description: 'Set daily poll drop time in IST (Admin)' },
         { command: 'polltoggle', description: 'Toggle daily poll on/off (Admin)' },
         { command: 'mood', description: 'View your personal mood report from daily polls' },
-        { command: 'wordhunt', description: 'Start a 10x10 Word Hunt grid game' },
+        { command: 'wordhunt', description: 'Start Easy mode Word Hunt (random or themed)' },
         { command: 'wordhunthard', description: 'Start Hard mode Word Hunt (diagonal/reversed)' },
-        { command: 'wordhuntthemes', description: 'Browse Word Hunt themes' },
+        { command: 'wordhuntthemes', description: 'Browse themes & pick difficulty' },
+        { command: 'wordhunthint', description: 'Reveal hints for unfound words' },
+        { command: 'wordhuntend', description: 'End the active Word Hunt game (Host/Admin/DM)' },
+        { command: 'wordhuntlb', description: 'Show Word Hunt leaderboard' },
         { command: 'clear', description: 'Wipe chat memory context (Admin)' },
       ];
 
@@ -1434,8 +1448,7 @@ async function registerCommandsWithRetry(retries = 3) {
       const groupCommands = [
         ...commands,
         { command: 'kmk', description: 'Play Kiss, Marry or Kill on a random group member' },
-        { command: 'kmkboard', description: 'Group Kiss, Marry & Kill leaderboard' },
-        { command: 'wordhuntboard', description: 'Group Word Hunt leaderboard' },
+        { command: 'kmklb', description: 'Group Kiss, Marry & Kill leaderboard' },
       ];
 
       await bot.api.setMyCommands(commands, {

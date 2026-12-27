@@ -6,6 +6,9 @@ export const WORDHUNT_THEMES = {
       'SPRINT', 'TRACK', 'MEDAL', 'TROPHY', 'GOALIE', 'STRIKE', 'SERVE',
       'RACKET', 'HELMET', 'STADIUM', 'LEAGUE', 'COACH', 'REFEREE', 'PASS',
       'SHOOT', 'SCORE', 'PITCH', 'COURT', 'ARENA', 'RELAY', 'HURDLE',
+      'KARATE', 'JUDO', 'CYCLING', 'ROWING', 'DIVING', 'SKIING', 'SKATE',
+      'ARCHERY', 'FENCING', 'SURFING', 'BOWLING', 'DODGE', 'TACKLE', 'DRIBBLE',
+      'VOLLEY', 'HOME', 'INNING', 'BATTING', 'WICKET', 'PENALTY',
     ],
   },
   space: {
@@ -15,6 +18,9 @@ export const WORDHUNT_THEMES = {
       'SATURN', 'JUPITER', 'MARS', 'VENUS', 'URANUS', 'PLUTO', 'ECLIPSE',
       'COSMOS', 'QUASAR', 'PULSAR', 'LUNAR', 'SOLAR', 'STAR', 'VOID',
       'SHUTTLE', 'ROVER', 'CRATER', 'GRAVITY', 'ASTEROID', 'PHOTON',
+      'MERCURY', 'NEPTUNE', 'APOLLO', 'HUBBLE', 'TITAN', 'EUROPA', 'PHOBOS',
+      'ZENITH', 'AURORA', 'FLARE', 'PLASMA', 'PROTON', 'NEUTRON', 'FUSION',
+      'NOVA', 'VACUUM', 'CAPSULE', 'LAUNCH', 'PROBE', 'STELLAR',
     ],
   },
   pets: {
@@ -24,6 +30,9 @@ export const WORDHUNT_THEMES = {
       'TABBY', 'SIAMESE', 'PERSIAN', 'CALICO', 'COLLAR', 'LEASH', 'TREAT',
       'FETCH', 'BARK', 'MEOW', 'PURR', 'WHISKER', 'PAWS', 'TAIL',
       'KENNEL', 'GROOM', 'SNOUT', 'TERRIER', 'SPANIEL', 'BENGAL',
+      'PUG', 'BULLDOG', 'COLLIE', 'SETTER', 'HOUND', 'MASTIFF', 'AKITA',
+      'SHIBA', 'RAGDOLL', 'SPHYNX', 'BIRMAN', 'LITTER', 'CLAW', 'FURRY',
+      'CUDDLE', 'SNIFF', 'WAG', 'WOOF', 'CHEW', 'BONE',
     ],
   },
   movies: {
@@ -33,6 +42,9 @@ export const WORDHUNT_THEMES = {
       'SEQUEL', 'COMEDY', 'HORROR', 'THRILLER', 'DRAMA', 'ACTION', 'SCIFI',
       'OSCAR', 'STUDIO', 'TICKET', 'POPCORN', 'SCREEN', 'CREDITS', 'POSTER',
       'STUNT', 'CASTING', 'PREMIERE', 'FANTASY', 'MUSICAL', 'REMAKE',
+      'PREQUEL', 'CAMEO', 'PLOT', 'TWIST', 'VILLAIN', 'HERO', 'CENSOR',
+      'EDITING', 'CUT', 'REEL', 'FILM', 'SOUND', 'SCORE', 'SET',
+      'PROPS', 'COSTUME', 'MAKEUP', 'AUDITION', 'CRITIC', 'REVIEW',
     ],
   },
   food: {
@@ -42,6 +54,9 @@ export const WORDHUNT_THEMES = {
       'STEAK', 'SALAD', 'BREAD', 'CHEESE', 'BUTTER', 'HONEY', 'APPLE',
       'MANGO', 'BANANA', 'COOKIE', 'MUFFIN', 'WAFFLE', 'PANCAKE', 'NOODLE',
       'SOUP', 'ROAST', 'BACON', 'DONUT', 'PRETZEL', 'BAGEL',
+      'BIRYANI', 'PANEER', 'SAMOSA', 'DOSA', 'IDLI', 'KEBAB', 'FALAFEL',
+      'HUMMUS', 'NACHO', 'BURRITO', 'OMELET', 'TOAST', 'JAM', 'CREAM',
+      'CAKE', 'BROWNIE', 'GELATO', 'SORBET', 'CHERRY', 'PEACH',
     ],
   },
   tech: {
@@ -51,6 +66,9 @@ export const WORDHUNT_THEMES = {
       'LAPTOP', 'SCREEN', 'PIXEL', 'BINARY', 'MEMORY', 'CACHE', 'KERNEL',
       'SOCKET', 'DOCKER', 'GITHUB', 'COMMIT', 'BRANCH', 'DEPLOY', 'DEBUG',
       'SYNTAX', 'VECTOR', 'SIGNAL', 'CYBER', 'CRYPTO', 'DEVICE',
+      'JAVA', 'RUST', 'GOLANG', 'REACT', 'NODEJS', 'LINUX', 'UBUNTU',
+      'CLIENT', 'PORTAL', 'API', 'TOKEN', 'HASH', 'CIPHER', 'PACKET',
+      'PROXY', 'THREAD', 'PROCESS', 'STORAGE', 'BACKUP', 'PATCH',
     ],
   },
   nature: {
@@ -60,6 +78,9 @@ export const WORDHUNT_THEMES = {
       'SUMMIT', 'MEADOW', 'JUNGLE', 'ISLAND', 'CORAL', 'STREAM', 'WATER',
       'BREEZE', 'THUNDER', 'STORM', 'AUTUMN', 'SPRING', 'WINTER', 'SUMMER',
       'FLOWER', 'WILLOW', 'CEDAR', 'MAPLE', 'PEBBLE', 'CLIFF',
+      'VOLCANO', 'GEYSER', 'LAGOON', 'MARSH', 'SWAMP', 'PRAIRIE', 'TUNDRA',
+      'PINE', 'OAK', 'BAMBOO', 'MOSS', 'FERN', 'PETAL', 'POLLEN',
+      'RAINBOW', 'MIST', 'FROST', 'DEW', 'SUNRISE', 'SUNSET',
     ],
   },
   countries: {
@@ -69,6 +90,9 @@ export const WORDHUNT_THEMES = {
       'MEXICO', 'GERMANY', 'EGYPT', 'GREECE', 'TURKEY', 'NORWAY', 'SWEDEN',
       'POLAND', 'KENYA', 'CHILE', 'PERU', 'KOREA', 'CHINA', 'NEPAL',
       'BHUTAN', 'IRELAND', 'BELGIUM', 'AUSTRIA', 'VIETNAM', 'MOROCCO',
+      'FINLAND', 'DENMARK', 'SWISS', 'RUSSIA', 'UKRAINE', 'PORTUGAL', 'ISRAEL',
+      'JORDAN', 'OMAN', 'QATAR', 'KUWAIT', 'NIGERIA', 'GHANA', 'TUNISIA',
+      'CUBA', 'JAMAICA', 'FIJI', 'SAMOA', 'TONGA', 'LAOS',
     ],
   },
   music: {
@@ -78,6 +102,9 @@ export const WORDHUNT_THEMES = {
       'MELODY', 'RHYTHM', 'CHORD', 'TEMPO', 'LYRICS', 'CHORUS', 'VERSE',
       'CONCERT', 'ALBUM', 'SINGLE', 'REMIX', 'SINGER', 'BAND', 'STAGE',
       'TREBLE', 'BASS', 'SONATA', 'BALLAD', 'ENCORE', 'STUDIO',
+      'SAX', 'HARP', 'BANJO', 'UKULELE', 'ORGAN', 'SYNTH', 'SNARE',
+      'CYMBAL', 'BRIDGE', 'HOOK', 'BEAT', 'GROOVE', 'ACOUSTIC', 'OPERA',
+      'JAZZ', 'BLUES', 'ROCK', 'METAL', 'DISCO', 'TECHNO',
     ],
   },
   anime: {
@@ -87,6 +114,9 @@ export const WORDHUNT_THEMES = {
       'GOJO', 'SUKUNA', 'LEVI', 'EREN', 'MIKASA', 'TANJIRO', 'NEZUKO',
       'SAITAMA', 'GENOS', 'KILLUA', 'HISOKA', 'LIGHT', 'SHINJI', 'ASUKA',
       'MANGA', 'SHONEN', 'SENSEI', 'CHAKRA', 'BANKAI', 'TITAN',
+      'KAKASHI', 'GAARA', 'SANJI', 'NAMI', 'ROBIN', 'CHOPPER', 'VEGETA',
+      'GOHAN', 'PICCOLO', 'FRIEZA', 'MEGUMI', 'YUJI', 'NOBARA', 'ARMIN',
+      'ZENITSU', 'INOSUKE', 'SHINOBI', 'HOLLOW', 'SAIYAN', 'SPIRIT',
     ],
   },
 };

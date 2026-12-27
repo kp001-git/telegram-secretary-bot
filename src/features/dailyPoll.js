@@ -181,7 +181,7 @@ export async function sendDailyPoll(api, chatId) {
 
 // ----------------- Commands -----------------
 
-dailyPollComposer.command(['dailypoll', 'pollsettings'], async (ctx) => {
+dailyPollComposer.command('dailypoll', async (ctx) => {
   if (ctx.chat?.type !== 'group' && ctx.chat?.type !== 'supergroup') {
     return ctx.reply('Daily poll settings are only available in group chats.');
   }

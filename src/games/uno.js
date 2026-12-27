@@ -422,7 +422,7 @@ async function handleUnoVictory(session, winner, api, reason = '') {
 /**
  * /uno [wager] or /newuno [wager]
  */
-unoComposer.command(['uno', 'newuno'], async (ctx) => {
+unoComposer.command('uno', async (ctx) => {
   try {
     if (ctx.chat?.type === 'private') {
       return ctx.reply('UNO matches can only be played in group chats.', {
@@ -528,7 +528,7 @@ unoComposer.command(['uno', 'newuno'], async (ctx) => {
       const otherSubs = subs.filter((s) => s.userId !== hostUser.id);
       if (otherSubs.length === 0) return;
       const mentions = otherSubs.map((s) => userMentionLink(s.userId, s.fullName || 'Player')).join(' ');
-      await ctx.reply(`UNO Game Created: ${mentions}\nJoin using /joinuno or tap Join above.`, {
+      await ctx.reply(`UNO Game Created: ${mentions}\nJoin using /unojoin or tap Join above.`, {
         parse_mode: 'HTML',
       }).catch(() => {});
     }).catch(() => {});
@@ -541,7 +541,7 @@ unoComposer.command(['uno', 'newuno'], async (ctx) => {
 /**
  * /joinuno
  */
-unoComposer.command('joinuno', async (ctx) => {
+unoComposer.command('unojoin', async (ctx) => {
   const chatId = String(ctx.chat?.id);
   const session = activeUnoGames.get(chatId);
 
@@ -619,7 +619,7 @@ unoComposer.command('joinuno', async (ctx) => {
 /**
  * /startuno
  */
-unoComposer.command('startuno', async (ctx) => {
+unoComposer.command('unostart', async (ctx) => {
   const chatId = String(ctx.chat?.id);
   const session = activeUnoGames.get(chatId);
 
@@ -645,7 +645,7 @@ unoComposer.command('startuno', async (ctx) => {
 /**
  * /leaveuno
  */
-unoComposer.command('leaveuno', async (ctx) => {
+unoComposer.command('unoleave', async (ctx) => {
   const chatId = String(ctx.chat?.id);
   const session = activeUnoGames.get(chatId);
 
@@ -665,7 +665,7 @@ unoComposer.command('leaveuno', async (ctx) => {
   }
 
   if (session.status === 'lobby' && userId === session.host.id) {
-    return ctx.reply('The host cannot leave a pending lobby. Use /killuno to cancel.', {
+    return ctx.reply('The host cannot leave a pending lobby. Use /unoend to cancel.', {
       reply_parameters: { message_id: ctx.message.message_id },
     });
   }
@@ -706,7 +706,7 @@ unoComposer.command('leaveuno', async (ctx) => {
 /**
  * /closeuno & /openuno
  */
-unoComposer.command('closeuno', async (ctx) => {
+unoComposer.command('unoclose', async (ctx) => {
   const chatId = String(ctx.chat?.id);
   const session = activeUnoGames.get(chatId);
   if (!session) return ctx.reply('No active UNO game in this chat.');
@@ -719,7 +719,7 @@ unoComposer.command('closeuno', async (ctx) => {
   ctx.reply('UNO lobby closed to new joins.');
 });
 
-unoComposer.command('openuno', async (ctx) => {
+unoComposer.command('unoopen', async (ctx) => {
   const chatId = String(ctx.chat?.id);
   const session = activeUnoGames.get(chatId);
   if (!session) return ctx.reply('No active UNO game in this chat.');
@@ -735,7 +735,7 @@ unoComposer.command('openuno', async (ctx) => {
 /**
  * /killuno
  */
-unoComposer.command('killuno', async (ctx) => {
+unoComposer.command('unoend', async (ctx) => {
   const chatId = String(ctx.chat?.id);
   const session = activeUnoGames.get(chatId);
 
@@ -772,7 +772,7 @@ unoComposer.command('killuno', async (ctx) => {
 /**
  * /kickuno (reply or @username)
  */
-unoComposer.command('kickuno', async (ctx) => {
+unoComposer.command('unokick', async (ctx) => {
   const chatId = String(ctx.chat?.id);
   const session = activeUnoGames.get(chatId);
   if (!session) return ctx.reply('No active UNO game in this chat.');
@@ -794,7 +794,7 @@ unoComposer.command('kickuno', async (ctx) => {
   }
 
   if (!targetId) {
-    return ctx.reply('Usage: Reply to a player with /kickuno or type /kickuno @username');
+    return ctx.reply('Usage: Reply to a player with /unokick or type /unokick @username');
   }
 
   const pIdx = session.players.findIndex((p) => p.id === targetId);
@@ -824,7 +824,7 @@ unoComposer.command('kickuno', async (ctx) => {
 /**
  * /skipuno
  */
-unoComposer.command('skipuno', async (ctx) => {
+unoComposer.command('unoskip', async (ctx) => {
   const chatId = String(ctx.chat?.id);
   const session = activeUnoGames.get(chatId);
   if (!session || session.status !== 'playing') {

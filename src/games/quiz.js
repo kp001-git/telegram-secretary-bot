@@ -1019,9 +1019,9 @@ quizComposer.callbackQuery(/^quiz_lb:(group|world):(.+)$/, async (ctx) => {
 });
 
 /**
- * 7. /quizleaderboard: View Quiz Arena Rankings
+ * 7. /quizlb: View Quiz Arena Rankings
  */
-quizComposer.command(['quizleaderboard', 'quizLeaderboard'], async (ctx) => {
+quizComposer.command('quizlb', async (ctx) => {
   const chatId = ctx.chat?.id ? String(ctx.chat.id) : null;
   const isPrivate = ctx.chat?.type === 'private';
   const defaultView = isPrivate ? 'world' : 'group';

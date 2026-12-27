@@ -63,7 +63,7 @@ function clearDuelLocks(session) {
  * Command: /roulette [@username] <amount> or /roulette <amount> (in reply to target)
  * Alias: /rr
  */
-duelComposer.command(['roulette', 'rr'], async (ctx) => {
+duelComposer.command('roulette', async (ctx) => {
   try {
     // 1. Group Chats Only
     if (ctx.chat?.type === 'private') {
@@ -139,7 +139,7 @@ duelComposer.command(['roulette', 'rr'], async (ctx) => {
 
     if (!targetUser) {
       return ctx.reply(
-        'Usage:\n• Reply to any user message with <code>/roulette &lt;amount&gt;</code>\n• Or type <code>/roulette @username &lt;amount&gt;</code> (or <code>/rr</code>)',
+        'Usage:\n• Reply to any user message with <code>/roulette &lt;amount&gt;</code>\n• Or type <code>/roulette @username &lt;amount&gt;</code>',
         {
           parse_mode: 'HTML',
           reply_parameters: { message_id: ctx.message.message_id },
