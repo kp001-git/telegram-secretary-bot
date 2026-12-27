@@ -1,5 +1,5 @@
 import { Composer, InlineKeyboard, InputFile } from 'grammy';
-import { WORDHUNT_THEMES, THEME_KEYS, resolveTheme } from '../data/wordhuntThemes.js';
+import { WORDHUNT_THEMES, THEME_KEYS, resolveTheme } from './data/wordhuntThemes.js';
 import { renderWordHuntGridPng } from '../utils/wordhuntImage.js';
 import {
   recordWordHuntResults,

@@ -1,6 +1,6 @@
 import { Composer, InlineKeyboard } from 'grammy';
 import { getUserMoodLogsInRange } from '../db.js';
-import { todayIST, addDaysIST } from './cycleTracker.js';
+import { todayIST, addDaysIST } from '../utils/istDate.js';
 
 const moodComposer = new Composer();
 

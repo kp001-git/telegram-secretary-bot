@@ -45,9 +45,9 @@ import {
   handleCyclePartnerDeepLink,
 } from './features/cycleTracker.js';
 import { registerMoodTracker } from './features/moodTracker.js';
-import { registerKmkFeature } from './features/kmk.js';
-import { registerBroadcastFeature } from './features/broadcast.js';
-import { registerWordHuntFeature } from './features/wordhunt.js';
+import { registerKmkFeature } from './games/kmk.js';
+import { registerBroadcastFeature } from './admin/broadcast.js';
+import { registerWordHuntFeature } from './games/wordhunt.js';
 import {
   imposterComposer,
   handleImposterJoin,
