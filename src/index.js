@@ -47,6 +47,7 @@ import {
 import { registerMoodTracker } from './features/moodTracker.js';
 import { registerKmkFeature } from './features/kmk.js';
 import { registerBroadcastFeature } from './features/broadcast.js';
+import { registerWordHuntFeature } from './features/wordhunt.js';
 import {
   imposterComposer,
   handleImposterJoin,
@@ -882,6 +883,7 @@ bot.use(dailyPollComposer);
 registerCycleTracker(bot);
 registerMoodTracker(bot);
 registerKmkFeature(bot);
+registerWordHuntFeature(bot);
 
 // Inline Query & ChosenInlineResult Handlers for UNO
 bot.on('inline_query', handleUnoInlineQuery);
@@ -1430,6 +1432,10 @@ async function registerCommandsWithRetry(retries = 3) {
         ...commands,
         { command: 'kmk', description: 'Play Kiss, Marry or Kill on a random group member' },
         { command: 'kmkboard', description: 'Group Kiss, Marry & Kill leaderboard' },
+        { command: 'wordhunt', description: 'Start a 10x10 Word Hunt grid game' },
+        { command: 'wordhunthard', description: 'Start Hard mode Word Hunt (diagonal/reversed)' },
+        { command: 'wordhuntthemes', description: 'Browse Word Hunt themes' },
+        { command: 'wordhuntboard', description: 'Group Word Hunt leaderboard' },
       ];
 
       await bot.api.setMyCommands(commands, {

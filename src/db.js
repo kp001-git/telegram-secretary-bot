@@ -257,6 +257,19 @@ await db.execute(`
 `);
 
 await db.execute(`
+  CREATE TABLE IF NOT EXISTS wordhunt_scores (
+    chat_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    display_name TEXT,
+    points INTEGER DEFAULT 0,
+    words_found INTEGER DEFAULT 0,
+    games_won INTEGER DEFAULT 0,
+    updated_at TEXT,
+    PRIMARY KEY (chat_id, user_id)
+  );
+`);
+
+await db.execute(`
   CREATE TABLE IF NOT EXISTS cycle_profiles (
     user_id TEXT PRIMARY KEY,
     avg_cycle_length INTEGER DEFAULT 28,
@@ -2584,6 +2597,7 @@ const BACKUP_TABLES = [
   'kmk_polls',
   'kmk_votes',
   'broadcast_blacklist',
+  'wordhunt_scores',
   'cycle_profiles',
   'cycle_logs',
   'cycle_symptoms',
@@ -3634,6 +3648,130 @@ export async function getBroadcastTargets() {
     userIds: Array.from(userSet),
     groupIds: Array.from(groupSet),
   };
+}
+
+// ----------------- Word Hunt Helpers -----------------
+
+export async function recordWordHuntResults(chatId, playerResults = [], winnerUserId = null) {
+  const cid = String(chatId);
+  const nowIso = new Date().toISOString();
+  const statements = [];
+
+  for (const p of playerResults) {
+    const uid = String(p.userId);
+    const won = winnerUserId && uid === String(winnerUserId) ? 1 : 0;
+    statements.push({
+      sql: `
+        INSERT INTO wordhunt_scores (chat_id, user_id, display_name, points, words_found, games_won, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(chat_id, user_id) DO UPDATE SET
+          display_name = excluded.display_name,
+          points = wordhunt_scores.points + excluded.points,
+          words_found = wordhunt_scores.words_found + excluded.words_found,
+          games_won = wordhunt_scores.games_won + excluded.games_won,
+          updated_at = excluded.updated_at
+      `,
+      args: [
+        cid,
+        uid,
+        p.displayName || 'Player',
+        Number(p.points || 0),
+        Number(p.wordsFound || 0),
+        won,
+        nowIso,
+      ],
+    });
+  }
+
+  if (statements.length > 0) {
+    await db.batch(statements, 'write');
+  }
+}
+
+export async function getWordHuntGroupLeaderboard(chatId, limit = 10) {
+  try {
+    const res = await db.execute({
+      sql: `
+        SELECT user_id, display_name, points, words_found, games_won
+        FROM wordhunt_scores
+        WHERE chat_id = ?
+        ORDER BY points DESC, words_found DESC, games_won DESC
+        LIMIT ?
+      `,
+      args: [String(chatId), Number(limit)],
+    });
+    return res.rows || [];
+  } catch (err) {
+    console.error(`[WordHunt DB] getWordHuntGroupLeaderboard error:`, err.message);
+    return [];
+  }
+}
+
+export async function getWordHuntGlobalLeaderboard(limit = 10) {
+  try {
+    const res = await db.execute({
+      sql: `
+        SELECT user_id, MAX(display_name) as display_name,
+               SUM(points) as points,
+               SUM(words_found) as words_found,
+               SUM(games_won) as games_won
+        FROM wordhunt_scores
+        GROUP BY user_id
+        ORDER BY points DESC, words_found DESC, games_won DESC
+        LIMIT ?
+      `,
+      args: [Number(limit)],
+    });
+    return res.rows || [];
+  } catch (err) {
+    console.error(`[WordHunt DB] getWordHuntGlobalLeaderboard error:`, err.message);
+    return [];
+  }
+}
+
+export async function getWordHuntPlayerStats(chatId, userId) {
+  try {
+    const [groupRes, globalRes] = await Promise.all([
+      db.execute({
+        sql: 'SELECT points, words_found, games_won FROM wordhunt_scores WHERE chat_id = ? AND user_id = ?',
+        args: [String(chatId), String(userId)],
+      }),
+      db.execute({
+        sql: `
+          SELECT COALESCE(SUM(points), 0) as points,
+                 COALESCE(SUM(words_found), 0) as words_found,
+                 COALESCE(SUM(games_won), 0) as games_won
+          FROM wordhunt_scores
+          WHERE user_id = ?
+        `,
+        args: [String(userId)],
+      }),
+    ]);
+
+    return {
+      group: groupRes.rows?.[0] || { points: 0, words_found: 0, games_won: 0 },
+      global: globalRes.rows?.[0] || { points: 0, words_found: 0, games_won: 0 },
+    };
+  } catch (err) {
+    console.error(`[WordHunt DB] getWordHuntPlayerStats error:`, err.message);
+    return {
+      group: { points: 0, words_found: 0, games_won: 0 },
+      global: { points: 0, words_found: 0, games_won: 0 },
+    };
+  }
+}
+
+export async function resetWordHuntGroupScores(chatId) {
+  try {
+    await db.execute({
+      sql: 'DELETE FROM wordhunt_scores WHERE chat_id = ?',
+      args: [String(chatId)],
+    });
+    return true;
+  } catch (err) {
+    console.error(`[WordHunt DB] resetWordHuntGroupScores error:`, err.message);
+    return false;
+  }
 }
 
 
