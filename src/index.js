@@ -1188,8 +1188,7 @@ async function handleBusinessCommand(ctx, text) {
       await executeToggle(ctx);
       break;
     }
-    case 'togglekeynes':
-    case 'keynesdrop': {
+    case 'keynestoggle': {
       await executeToggleKeynes(ctx);
       break;
     }
@@ -1450,6 +1449,15 @@ async function registerCommandsWithRetry(retries = 3) {
         { command: 'kmk', description: 'Play Kiss, Marry or Kill on a random group member' },
         { command: 'kmklb', description: 'Group Kiss, Marry & Kill leaderboard' },
       ];
+
+      // Clear old scopes first so Telegram does not serve stale cached commands
+      await Promise.all([
+        bot.api.deleteMyCommands({ scope: { type: 'default' } }).catch(() => {}),
+        bot.api.deleteMyCommands({ scope: { type: 'all_private_chats' } }).catch(() => {}),
+        bot.api.deleteMyCommands({ scope: { type: 'all_chat_administrators' } }).catch(() => {}),
+        bot.api.deleteMyCommands({ scope: { type: 'all_group_chats' } }).catch(() => {}),
+        bot.api.deleteMyCommands({ scope: { type: 'chat', chat_id: ADMIN_ID } }).catch(() => {}),
+      ]);
 
       await bot.api.setMyCommands(commands, {
         scope: { type: 'default' },

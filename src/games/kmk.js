@@ -137,8 +137,8 @@ export function registerKmkFeature(bot) {
     }
   });
 
-  // /kmkboard (Group chats only)
-  kmkComposer.command('kmkboard', async (ctx) => {
+  // /kmklb (Group chats only)
+  kmkComposer.command('kmklb', async (ctx) => {
     if (ctx.chat?.type !== 'group' && ctx.chat?.type !== 'supergroup') {
       return ctx.reply('🎮 /kmk and /kmklb only work inside group chats!');
     }
