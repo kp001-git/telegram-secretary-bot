@@ -1420,6 +1420,9 @@ async function registerCommandsWithRetry(retries = 3) {
         { command: 'polltime', description: 'Set daily poll drop time in IST (Admin)' },
         { command: 'polltoggle', description: 'Toggle daily poll on/off (Admin)' },
         { command: 'mood', description: 'View your personal mood report from daily polls' },
+        { command: 'wordhunt', description: 'Start a 10x10 Word Hunt grid game' },
+        { command: 'wordhunthard', description: 'Start Hard mode Word Hunt (diagonal/reversed)' },
+        { command: 'wordhuntthemes', description: 'Browse Word Hunt themes' },
         { command: 'clear', description: 'Wipe chat memory context (Admin)' },
       ];
 
@@ -1432,9 +1435,6 @@ async function registerCommandsWithRetry(retries = 3) {
         ...commands,
         { command: 'kmk', description: 'Play Kiss, Marry or Kill on a random group member' },
         { command: 'kmkboard', description: 'Group Kiss, Marry & Kill leaderboard' },
-        { command: 'wordhunt', description: 'Start a 10x10 Word Hunt grid game' },
-        { command: 'wordhunthard', description: 'Start Hard mode Word Hunt (diagonal/reversed)' },
-        { command: 'wordhuntthemes', description: 'Browse Word Hunt themes' },
         { command: 'wordhuntboard', description: 'Group Word Hunt leaderboard' },
       ];
 

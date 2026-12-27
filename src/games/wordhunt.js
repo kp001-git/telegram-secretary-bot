@@ -59,6 +59,7 @@ async function isGroupAdmin(ctx) {
 
 function buildGridMessageUrl(chat, messageId) {
   if (!chat || !messageId) return null;
+  if (chat.type !== 'group' && chat.type !== 'supergroup') return null;
   if (chat.username) {
     return `https://t.me/${chat.username}/${messageId}`;
   }
@@ -233,13 +234,14 @@ async function finishWordHuntGame(bot, chatId, reason = 'time') {
 }
 
 async function startWordHuntRound(ctx, bot, themeInput, hardMode = false) {
-  if (ctx.chat?.type !== 'group' && ctx.chat?.type !== 'supergroup') {
-    return ctx.reply('🎮 Word Hunt can only be played inside group chats!');
+  const chatType = ctx.chat?.type;
+  if (chatType !== 'group' && chatType !== 'supergroup' && chatType !== 'private') {
+    return ctx.reply('🎮 Word Hunt can only be played in group chats or private DM!');
   }
 
   const chatId = String(ctx.chat.id);
   if (activeWordHuntGames.has(chatId)) {
-    return ctx.reply('A Word Hunt game is already active in this group! Use /wordhuntend to stop it first.');
+    return ctx.reply('A Word Hunt game is already active in this chat! Use /wordhuntend to stop it first.');
   }
 
   const theme = resolveTheme(themeInput);
@@ -323,11 +325,10 @@ export function registerWordHuntFeature(bot) {
   });
 
   wordhuntComposer.command('wordhunthint', async (ctx) => {
-    if (ctx.chat?.type !== 'group' && ctx.chat?.type !== 'supergroup') return;
     const chatId = String(ctx.chat.id);
     const session = activeWordHuntGames.get(chatId);
     if (!session) {
-      return ctx.reply('No active Word Hunt game in this group.');
+      return ctx.reply('No active Word Hunt game in this chat.');
     }
 
     let revealedAny = false;
@@ -360,21 +361,33 @@ export function registerWordHuntFeature(bot) {
   });
 
   wordhuntComposer.command('wordhuntend', async (ctx) => {
-    if (ctx.chat?.type !== 'group' && ctx.chat?.type !== 'supergroup') return;
-    const allowed = await isGroupAdmin(ctx);
-    if (!allowed) {
-      return ctx.reply('Only group admins can end a Word Hunt round early.');
+    const isPrivate = ctx.chat?.type === 'private';
+    if (!isPrivate) {
+      const allowed = await isGroupAdmin(ctx);
+      if (!allowed) {
+        return ctx.reply('Only group admins can end a Word Hunt round early.');
+      }
     }
     const chatId = String(ctx.chat.id);
     if (!activeWordHuntGames.has(chatId)) {
-      return ctx.reply('No active Word Hunt game in this group.');
+      return ctx.reply('No active Word Hunt game in this chat.');
     }
     await finishWordHuntGame(bot, chatId, 'ended');
   });
 
   wordhuntComposer.command('wordhuntboard', async (ctx) => {
-    if (ctx.chat?.type !== 'group' && ctx.chat?.type !== 'supergroup') {
-      return ctx.reply('Use /wordhuntglobal for the global leaderboard, or run /wordhuntboard inside a group.');
+    if (ctx.chat?.type === 'private') {
+      const rows = await getWordHuntGlobalLeaderboard(10);
+      if (!rows || rows.length === 0) {
+        return ctx.reply('No global Word Hunt scores recorded yet.');
+      }
+      const lines = rows.map(
+        (r, i) => `${i + 1}. <b>${escapeHtml(r.display_name || 'Player')}</b> — ${r.points} pts (${r.words_found} words, ${r.games_won} wins)`
+      );
+      return ctx.reply(
+        ['<b>🌍 Word Hunt Global Leaderboard</b>', '<i>(Group leaderboard is shown when run inside a group)</i>', '─────────────────────────────', ...lines].join('\n'),
+        { parse_mode: 'HTML' }
+      );
     }
     const rows = await getWordHuntGroupLeaderboard(ctx.chat.id, 10);
     if (!rows || rows.length === 0) {
@@ -453,9 +466,10 @@ export function registerWordHuntFeature(bot) {
     });
   });
 
-  // Plain-text word guess listener for active group rounds
+  // Plain-text word guess listener for active group or DM rounds
   wordhuntComposer.on('message:text', async (ctx, next) => {
-    if (ctx.chat?.type !== 'group' && ctx.chat?.type !== 'supergroup') {
+    const chatType = ctx.chat?.type;
+    if (chatType !== 'group' && chatType !== 'supergroup' && chatType !== 'private') {
       return next();
     }
     if (ctx.from?.is_bot) return next();
