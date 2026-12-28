@@ -98,6 +98,20 @@ await db.execute(`
 `);
 
 await db.execute(`
+  CREATE TABLE IF NOT EXISTS quiz_stats (
+    user_id INTEGER PRIMARY KEY,
+    username TEXT,
+    full_name TEXT,
+    total_answered INTEGER DEFAULT 0,
+    correct_answers INTEGER DEFAULT 0,
+    best_streak INTEGER DEFAULT 0,
+    games_won INTEGER DEFAULT 0,
+    category_stats_json TEXT DEFAULT '{}',
+    updated_at TEXT
+  );
+`);
+
+await db.execute(`
   CREATE TABLE IF NOT EXISTS quiz_questions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     category TEXT NOT NULL,
@@ -840,6 +854,99 @@ export async function getQuizLeaderboard(limit = 10, chatId = null) {
   } catch (err) {
     console.error('Failed to get quiz leaderboard:', err.message);
     return [];
+  }
+}
+
+export async function getQuizUserStats(userId) {
+  try {
+    const res = await db.execute({
+      sql: 'SELECT * FROM quiz_stats WHERE user_id = ? LIMIT 1',
+      args: [Number(userId)],
+    });
+    if (res.rows && res.rows.length > 0) {
+      const r = res.rows[0];
+      let categoryStats = {};
+      try {
+        categoryStats = r.category_stats_json ? JSON.parse(r.category_stats_json) : {};
+      } catch {
+        categoryStats = {};
+      }
+      return {
+        user_id: Number(r.user_id),
+        username: r.username || null,
+        full_name: r.full_name || 'Player',
+        total_answered: Number(r.total_answered || 0),
+        correct_answers: Number(r.correct_answers || 0),
+        best_streak: Number(r.best_streak || 0),
+        games_won: Number(r.games_won || 0),
+        categoryStats,
+        updated_at: r.updated_at || null,
+      };
+    }
+    return null;
+  } catch (err) {
+    console.error('Failed to get quiz user stats:', err.message);
+    return null;
+  }
+}
+
+export async function updateQuizUserStats(playerStats = [], categoryKey = 'mixed') {
+  if (!Array.isArray(playerStats) || playerStats.length === 0) return;
+  const nowIso = new Date().toISOString();
+  const cat = String(categoryKey || 'mixed').toLowerCase();
+
+  for (const p of playerStats) {
+    try {
+      const uid = Number(p.userId);
+      if (!uid) continue;
+      const existing = await getQuizUserStats(uid);
+      const catStats = existing?.categoryStats ? { ...existing.categoryStats } : {};
+      const prevCat = catStats[cat] || { answered: 0, correct: 0, wins: 0 };
+
+      const answeredAdd = Number(p.answeredCount || 0);
+      const correctAdd = Number(p.correctCount || 0);
+      const wonAdd = p.isWinner ? 1 : 0;
+
+      catStats[cat] = {
+        answered: Number(prevCat.answered || 0) + answeredAdd,
+        correct: Number(prevCat.correct || 0) + correctAdd,
+        wins: Number(prevCat.wins || 0) + wonAdd,
+      };
+
+      const nextTotalAnswered = Number(existing?.total_answered || 0) + answeredAdd;
+      const nextCorrect = Number(existing?.correct_answers || 0) + correctAdd;
+      const nextBestStreak = Math.max(Number(existing?.best_streak || 0), Number(p.bestStreak || 0));
+      const nextWins = Number(existing?.games_won || 0) + wonAdd;
+
+      await db.execute({
+        sql: `
+          INSERT INTO quiz_stats (user_id, username, full_name, total_answered, correct_answers, best_streak, games_won, category_stats_json, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(user_id) DO UPDATE SET
+            username = COALESCE(excluded.username, quiz_stats.username),
+            full_name = excluded.full_name,
+            total_answered = excluded.total_answered,
+            correct_answers = excluded.correct_answers,
+            best_streak = excluded.best_streak,
+            games_won = excluded.games_won,
+            category_stats_json = excluded.category_stats_json,
+            updated_at = excluded.updated_at
+        `,
+        args: [
+          uid,
+          p.username || null,
+          p.fullName || 'Player',
+          nextTotalAnswered,
+          nextCorrect,
+          nextBestStreak,
+          nextWins,
+          JSON.stringify(catStats),
+          nowIso,
+        ],
+      });
+    } catch (err) {
+      console.error(`Failed to update quiz_stats for ${p.userId}:`, err.message);
+    }
   }
 }
 
@@ -2584,6 +2691,7 @@ const BACKUP_TABLES = [
   'keynes_active_chats',
   'quiz_leaderboard',
   'quiz_group_stats',
+  'quiz_stats',
   'imposter_stats',
   'shipping_candidates',
   'shipping_history',
