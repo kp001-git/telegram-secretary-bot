@@ -331,7 +331,7 @@ export const IMMUNOLOGY_BANK = [
   },
 ];
 
-export const ACCOUNTANCY_BANK = [
+export const ACCOUNTING_BANK = [
   {
     question: 'According to the Golden Rules of Accounting, what is the rule for Personal Accounts?',
     options: ['Debit the receiver, credit the giver', 'Debit what comes in, credit what goes out', 'Debit all expenses, credit all incomes', 'Debit asset, credit liability'],
