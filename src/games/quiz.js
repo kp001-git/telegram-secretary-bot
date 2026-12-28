@@ -16,6 +16,7 @@ import {
   MICROBIOLOGY_BANK,
   IMMUNOLOGY_BANK,
   ACCOUNTING_BANK,
+  LITERATURE_BANK,
 } from './data/quizBanks.js';
 
 export const quizComposer = new Composer();
@@ -37,6 +38,7 @@ export const QUIZ_CATEGORIES = {
   accounting:   { label: 'Accounting', emoji: '📊' },
   microbiology: { label: 'Microbiology', emoji: '🦠' },
   immunology:   { label: 'Immunology', emoji: '🛡️' },
+  literature:   { label: 'Literature', emoji: '🪶' },
   mixed:        { label: 'Mixed', emoji: '🎲' },
 };
 
@@ -254,6 +256,12 @@ async function fetchQuestionsForCategory(categoryKey, chatId, count = 3, difficu
     return filterAndRememberQuestions(chatId, 'nature', NATURE_BANK, count);
   }
 
+  if (categoryKey === 'literature') {
+    const byDiff = LITERATURE_BANK.filter((q) => q.difficulty === difficulty);
+    const pool = byDiff.length >= count ? byDiff : LITERATURE_BANK;
+    return filterAndRememberQuestions(chatId, 'literature', pool, count);
+  }
+
   if (categoryKey === 'accounting') {
     try {
       const dbQs = await getRandomQuizQuestions('accountancy', Math.max(count, 6), []);
@@ -299,6 +307,7 @@ async function fetchQuestionsForCategory(categoryKey, chatId, count = 3, difficu
       ...MICROBIOLOGY_BANK.slice(0, 4),
       ...IMMUNOLOGY_BANK.slice(0, 4),
       ...ACCOUNTING_BANK.slice(0, 4),
+      ...LITERATURE_BANK.slice(0, 6),
     ];
     const apiQs = await fetchOpenTdbQuestions(9, Math.min(count, 6), difficulty);
     return filterAndRememberQuestions(chatId, 'mixed', [...apiQs, ...pool], count);
