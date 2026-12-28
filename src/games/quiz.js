@@ -135,21 +135,38 @@ function questionFingerprint(q) {
 
 function filterAndRememberQuestions(chatId, categoryKey, candidates, count) {
   const cacheKey = `${chatId}:${categoryKey}`;
-  const recentList = recentQuizQuestions.get(cacheKey) || [];
-  const recentSet = new Set(recentList);
+  const allKey = `${chatId}:__all__`;
+  const catRecentSet = new Set(recentQuizQuestions.get(cacheKey) || []);
+  const allRecentSet = new Set(recentQuizQuestions.get(allKey) || []);
 
-  let fresh = candidates.filter((q) => !recentSet.has(questionFingerprint(q)));
+  // Prefer questions not seen in this category OR across any category in this chat
+  let fresh = candidates.filter((q) => {
+    const fp = questionFingerprint(q);
+    return !catRecentSet.has(fp) && !allRecentSet.has(fp);
+  });
+
+  // Fallback 1: avoid only this category's recent list
+  if (fresh.length < count) {
+    fresh = candidates.filter((q) => !catRecentSet.has(questionFingerprint(q)));
+  }
+
+  // Fallback 2: reset category history when exhausted
   if (fresh.length < count) {
     recentQuizQuestions.delete(cacheKey);
     fresh = [...candidates];
   }
 
   const picked = shuffle(fresh).slice(0, count);
-  const nextRecent = [
-    ...(recentQuizQuestions.get(cacheKey) || []),
-    ...picked.map(questionFingerprint).filter(Boolean),
-  ].slice(-MAX_RECENT_QUESTIONS);
-  recentQuizQuestions.set(cacheKey, nextRecent);
+  const pickedFps = picked.map(questionFingerprint).filter(Boolean);
+
+  recentQuizQuestions.set(
+    cacheKey,
+    [...(recentQuizQuestions.get(cacheKey) || []), ...pickedFps].slice(-MAX_RECENT_QUESTIONS)
+  );
+  recentQuizQuestions.set(
+    allKey,
+    [...(recentQuizQuestions.get(allKey) || []), ...pickedFps].slice(-MAX_RECENT_QUESTIONS)
+  );
   return picked;
 }
 
@@ -455,21 +472,27 @@ async function runQuizMatch(game, api) {
     }
     game.currentRoundCorrect = new Set();
 
-    // Post brief 1-line explanation + live scoreboard between questions
-    const explanationLine = pollPayload?.explanation
-      ? `<b>Why / Fun fact:</b> ${escapeHtml(pollPayload.explanation)}`
-      : `<b>Answer:</b> ${escapeHtml(pollPayload?.correctAnswerText || '')}`;
+    // Post brief 1-line explanation + live scoreboard between questions (skip empty/placeholder explanations)
+    const rawExp = String(pollPayload?.explanation || '').trim();
+    const hasRealExplanation = rawExp.length > 0 && !/^the correct answer is[:\s]/i.test(rawExp);
+    const explanationLine = hasRealExplanation
+      ? `<b>Why / Fun fact:</b> ${escapeHtml(rawExp)}`
+      : null;
 
     if (roundIndex < totalQuestions - 1) {
-      const lines = [explanationLine];
+      const lines = [];
+      if (explanationLine) lines.push(explanationLine);
       if (game.isBlitz && game.scores.size > 0) {
         const sorted = Array.from(game.scores.values()).sort((a, b) => b.points - a.points || b.correctCount - a.correctCount);
         const topLines = sorted.slice(0, 5).map((p, i) => `${i + 1}. ${escapeHtml(p.name)} — <b>${p.points} pts</b>`);
-        lines.push('', '<b>Live Blitz Scoreboard:</b>', ...topLines);
+        if (lines.length > 0) lines.push('');
+        lines.push('<b>Live Blitz Scoreboard:</b>', ...topLines);
       }
-      await api.sendMessage(game.chatId, lines.join('\n'), { parse_mode: 'HTML' }).catch(() => {});
+      if (lines.length > 0) {
+        await api.sendMessage(game.chatId, lines.join('\n'), { parse_mode: 'HTML' }).catch(() => {});
+      }
       await sleep(1500);
-    } else if (pollPayload?.explanation) {
+    } else if (explanationLine) {
       await api.sendMessage(game.chatId, explanationLine, { parse_mode: 'HTML' }).catch(() => {});
     }
   }
@@ -558,7 +581,10 @@ async function finalizeQuizMatch(game, api) {
   ].join('\n');
 
   const keyboard = new InlineKeyboard()
-    .text('🔁 Next Question', `quiz_next:${game.category}:${game.difficulty}`)
+    .text(
+      game.isBlitz ? '⚡ Play Blitz Again' : '🔁 Next Question',
+      game.isBlitz ? `quiz_blitz_again:${game.category}:${totalQuestions}` : `quiz_next:${game.category}:${game.difficulty}`
+    )
     .text('🏆 Leaderboard', `quiz_lb_open:${game.chatId}`);
 
   await api
@@ -922,7 +948,7 @@ quizComposer.callbackQuery(/^quiz_cancel:(.+)$/, async (ctx) => {
     .catch(() => {});
 });
 
-// One-tap Replay: Next Question
+// One-tap Replay: Next Question (Standard Quiz)
 quizComposer.callbackQuery(/^quiz_next:([a-z_]+):(easy|medium|hard)$/, async (ctx) => {
   const categoryKey = ctx.match[1];
   const difficulty = ctx.match[2];
@@ -939,6 +965,31 @@ quizComposer.callbackQuery(/^quiz_next:([a-z_]+):(easy|medium|hard)$/, async (ct
     difficulty,
     1,
     false
+  );
+});
+
+// One-tap Replay: Play Blitz Again
+quizComposer.callbackQuery(/^quiz_blitz_again:([a-z_]+):(\d+)$/, async (ctx) => {
+  const categoryKey = ctx.match[1];
+  const count = Math.max(1, Math.min(10, parseInt(ctx.match[2], 10) || 5));
+  await ctx.answerCallbackQuery({ text: 'Starting fresh Blitz round...' });
+  if (findActiveChatGame(ctx.chat.id)) {
+    return ctx.reply('⚠️ A Quiz session is already running here!');
+  }
+  const catMeta = QUIZ_CATEGORIES[categoryKey] || QUIZ_CATEGORIES.mixed;
+  await ctx.reply(
+    `⚡ <b>Quiz Blitz Started!</b>\n${count} rapid-fire questions (${catMeta.emoji} ${catMeta.label} • 15s each). Get ready!`,
+    { parse_mode: 'HTML' }
+  );
+  await launchMatch(
+    ctx.api,
+    ctx.chat.id,
+    ctx.from.id,
+    ctx.from.first_name || ctx.from.username || 'Player',
+    categoryKey,
+    'medium',
+    count,
+    true
   );
 });
 
