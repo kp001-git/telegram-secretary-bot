@@ -418,14 +418,39 @@ async function fetchQuestionsForCategory(categoryKey, chatId, count = 3, difficu
     }
   }
 
-  // Reliable local fallbacks per standalone category
+  // Reliable local fallbacks per standalone category; return null if live API is unavailable
   if (categoryKey === 'geography') {
     return filterAndRememberQuestions(chatId, 'geography', GEOGRAPHY_BANK, count);
   }
   if (categoryKey === 'science') {
     return filterAndRememberQuestions(chatId, 'science', SCIENCE_BANK, count);
   }
-  return filterAndRememberQuestions(chatId, categoryKey, [...GEOGRAPHY_BANK, ...SCIENCE_BANK, ...NATURE_BANK], count);
+  return null;
+}
+
+function cleanupGamePolls(game) {
+  if (!game || !game.pollIds) return;
+  for (const pid of game.pollIds) {
+    pollToGameMap.delete(String(pid));
+  }
+  game.pollIds.clear();
+}
+
+async function handleUnavailableQuestions(game, api) {
+  const catMeta = QUIZ_CATEGORIES[game.category] || { label: game.category };
+  game.status = 'cancelled';
+  activeQuizGames.delete(game.gameId);
+  cleanupGamePolls(game);
+
+  if (game.isChallenge) {
+    await refundChallengePool(game);
+    const msg = `⚠️ The live trivia API is temporarily unavailable for <b>${catMeta.label}</b>.\nYour Challenge has been cancelled and all joined players were refunded <b>${game.entryFee} ⌬</b>.\nTry a local category instead: <b>Tech</b>, <b>Sports</b>, <b>Writing</b>, <b>Psychology</b>, or <b>Mixed</b>.`;
+    await api.sendMessage(game.chatId, msg, { parse_mode: 'HTML' }).catch(() => {});
+    return;
+  }
+
+  const msg = `⚠️ The live trivia API is temporarily unavailable for <b>${catMeta.label}</b>.\nPlease try a local category instead: <b>Tech</b>, <b>Sports</b>, <b>Writing</b>, <b>Psychology</b>, or <b>Mixed</b>.`;
+  await api.sendMessage(game.chatId, msg, { parse_mode: 'HTML' }).catch(() => {});
 }
 
 // ----------------- UI Renderers -----------------
@@ -562,12 +587,18 @@ async function startChallengeMatch(game, api) {
   }
 
   game.questions = await fetchQuestionsForCategory(game.category, game.chatId, 5, game.difficulty);
-  if (game.status !== 'loading') {
-    await refundChallengePool(game);
+  if (!game.questions || game.questions.length === 0) {
+    await handleUnavailableQuestions(game, api);
     return;
   }
-  runQuizMatch(game, api).catch((err) => {
+  if (game.status !== 'loading') {
+    await refundChallengePool(game);
+    cleanupGamePolls(game);
+    return;
+  }
+  runQuizMatch(game, api).catch(async (err) => {
     console.error('Error running challenge quiz match:', err.message);
+    cleanupGamePolls(game);
     activeQuizGames.delete(game.gameId);
   });
 }
@@ -650,6 +681,8 @@ async function runQuizMatch(game, api) {
 
     const pollId = pollMsg?.poll?.id;
     if (pollId && pollPayload) {
+      if (!game.pollIds) game.pollIds = new Set();
+      game.pollIds.add(String(pollId));
       pollToGameMap.set(String(pollId), {
         gameId: game.gameId,
         roundIndex,
@@ -693,6 +726,7 @@ async function finalizeQuizMatch(game, api) {
   if (game.status === 'completed' || game.status === 'cancelled') return;
   game.status = 'completed';
   activeQuizGames.delete(game.gameId);
+  cleanupGamePolls(game);
 
   const players = Array.from(game.scores.values()).sort(
     (a, b) => b.points - a.points || b.correctCount - a.correctCount
@@ -883,9 +917,17 @@ async function launchMatch(api, chatId, starterId, starterName, categoryKey, dif
   activeQuizGames.set(gameId, game);
   game.questions = await fetchQuestionsForCategory(categoryKey, String(chatId), count, game.difficulty);
 
-  if (game.status !== 'loading') return;
+  if (!game.questions || game.questions.length === 0) {
+    await handleUnavailableQuestions(game, api);
+    return;
+  }
+  if (game.status !== 'loading') {
+    cleanupGamePolls(game);
+    return;
+  }
   runQuizMatch(game, api).catch((err) => {
     console.error('Error running quiz match:', err.message);
+    cleanupGamePolls(game);
     activeQuizGames.delete(gameId);
   });
 }
@@ -1017,6 +1059,7 @@ quizComposer.command('quizend', async (ctx) => {
   }
   game.status = 'cancelled';
   activeQuizGames.delete(game.gameId);
+  cleanupGamePolls(game);
 
   if (needsRefund) {
     await refundChallengePool(game);
@@ -1238,9 +1281,17 @@ quizComposer.callbackQuery(/^quiz_diff:([a-z_]+):(easy|medium|hard):(.+)$/, asyn
     .catch(() => {});
 
   game.questions = await fetchQuestionsForCategory(categoryKey, game.chatId, 5, difficulty);
-  if (game.status !== 'loading') return;
+  if (!game.questions || game.questions.length === 0) {
+    await handleUnavailableQuestions(game, ctx.api);
+    return;
+  }
+  if (game.status !== 'loading') {
+    cleanupGamePolls(game);
+    return;
+  }
   runQuizMatch(game, ctx.api).catch((err) => {
     console.error('Error running quiz match:', err.message);
+    cleanupGamePolls(game);
     activeQuizGames.delete(gameId);
   });
 });
