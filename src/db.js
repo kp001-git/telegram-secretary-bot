@@ -80,7 +80,8 @@ await db.execute(`
     full_name TEXT,
     wins INTEGER DEFAULT 0,
     correct_answers INTEGER DEFAULT 0,
-    games_played INTEGER DEFAULT 0
+    games_played INTEGER DEFAULT 0,
+    points INTEGER NOT NULL DEFAULT 0
   );
 `);
 
@@ -93,9 +94,41 @@ await db.execute(`
     wins INTEGER DEFAULT 0,
     correct_answers INTEGER DEFAULT 0,
     games_played INTEGER DEFAULT 0,
+    points INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (chat_id, user_id)
   );
 `);
+
+// Idempotent migration: add points column to existing quiz tables & backfill historical rows once
+try {
+  await db.execute('ALTER TABLE quiz_leaderboard ADD COLUMN points INTEGER NOT NULL DEFAULT 0;');
+} catch {
+  // Column already exists
+}
+try {
+  await db.execute('ALTER TABLE quiz_group_stats ADD COLUMN points INTEGER NOT NULL DEFAULT 0;');
+} catch {
+  // Column already exists
+}
+try {
+  const lbMig = await db.execute(`
+    UPDATE quiz_leaderboard
+    SET points = (COALESCE(correct_answers, 0) * 15) + (COALESCE(wins, 0) * 25)
+    WHERE COALESCE(points, 0) = 0 AND (COALESCE(correct_answers, 0) > 0 OR COALESCE(wins, 0) > 0);
+  `);
+  const grpMig = await db.execute(`
+    UPDATE quiz_group_stats
+    SET points = (COALESCE(correct_answers, 0) * 15) + (COALESCE(wins, 0) * 25)
+    WHERE COALESCE(points, 0) = 0 AND (COALESCE(correct_answers, 0) > 0 OR COALESCE(wins, 0) > 0);
+  `);
+  if ((lbMig.rowsAffected || 0) > 0 || (grpMig.rowsAffected || 0) > 0) {
+    console.log(
+      `[Quiz DB Migration] Backfilled points for ${lbMig.rowsAffected || 0} global rows and ${grpMig.rowsAffected || 0} group rows.`
+    );
+  }
+} catch (err) {
+  console.error('[Quiz DB Migration] Failed to backfill points:', err.message);
+}
 
 await db.execute(`
   CREATE TABLE IF NOT EXISTS quiz_stats (
@@ -784,36 +817,39 @@ export async function recordQuizResult(chatId, playerStats) {
     const fullName = p.fullName || p.name || 'Anonymous';
     const isWinner = p.isWinner ? 1 : 0;
     const correctCount = Number(p.correctCount || 0);
+    const points = Number(p.points || 0);
 
     // 1. World Leaderboard
     statements.push({
       sql: `
-        INSERT INTO quiz_leaderboard (user_id, username, full_name, wins, correct_answers, games_played)
-        VALUES (?, ?, ?, ?, ?, 1)
+        INSERT INTO quiz_leaderboard (user_id, username, full_name, wins, correct_answers, games_played, points)
+        VALUES (?, ?, ?, ?, ?, 1, ?)
         ON CONFLICT(user_id) DO UPDATE SET
           username = COALESCE(excluded.username, quiz_leaderboard.username),
           full_name = excluded.full_name,
           wins = quiz_leaderboard.wins + excluded.wins,
           correct_answers = quiz_leaderboard.correct_answers + excluded.correct_answers,
-          games_played = quiz_leaderboard.games_played + 1
+          games_played = quiz_leaderboard.games_played + 1,
+          points = quiz_leaderboard.points + excluded.points
       `,
-      args: [userId, username, fullName, isWinner, correctCount],
+      args: [userId, username, fullName, isWinner, correctCount, points],
     });
 
     // 2. Group Leaderboard (if in a group chat)
     if (chatId) {
       statements.push({
         sql: `
-          INSERT INTO quiz_group_stats (chat_id, user_id, username, full_name, wins, correct_answers, games_played)
-          VALUES (?, ?, ?, ?, ?, ?, 1)
+          INSERT INTO quiz_group_stats (chat_id, user_id, username, full_name, wins, correct_answers, games_played, points)
+          VALUES (?, ?, ?, ?, ?, ?, 1, ?)
           ON CONFLICT(chat_id, user_id) DO UPDATE SET
             username = COALESCE(excluded.username, quiz_group_stats.username),
             full_name = excluded.full_name,
             wins = quiz_group_stats.wins + excluded.wins,
             correct_answers = quiz_group_stats.correct_answers + excluded.correct_answers,
-            games_played = quiz_group_stats.games_played + 1
+            games_played = quiz_group_stats.games_played + 1,
+            points = quiz_group_stats.points + excluded.points
         `,
-        args: [String(chatId), userId, username, fullName, isWinner, correctCount],
+        args: [String(chatId), userId, username, fullName, isWinner, correctCount, points],
       });
     }
   }
@@ -830,10 +866,10 @@ export async function getQuizLeaderboard(limit = 10, chatId = null) {
     if (chatId) {
       const res = await db.execute({
         sql: `
-          SELECT user_id, username, full_name, wins, correct_answers, games_played
+          SELECT user_id, username, full_name, wins, correct_answers, games_played, points
           FROM quiz_group_stats
           WHERE chat_id = ?
-          ORDER BY correct_answers DESC, wins DESC
+          ORDER BY points DESC, wins DESC
           LIMIT ?
         `,
         args: [String(chatId), limit],
@@ -843,9 +879,9 @@ export async function getQuizLeaderboard(limit = 10, chatId = null) {
 
     const res = await db.execute({
       sql: `
-        SELECT user_id, username, full_name, wins, correct_answers, games_played
+        SELECT user_id, username, full_name, wins, correct_answers, games_played, points
         FROM quiz_leaderboard
-        ORDER BY correct_answers DESC, wins DESC
+        ORDER BY points DESC, wins DESC
         LIMIT ?
       `,
       args: [limit],
