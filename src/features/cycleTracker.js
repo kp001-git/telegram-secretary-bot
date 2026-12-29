@@ -5,6 +5,11 @@ import {
   updateCycleProfile,
   startCycleLog,
   endCycleLog,
+  updateActiveCycleStartDate,
+  addPastCycleLog,
+  deleteLatestCycleLog,
+  resetUserCycleData,
+  getActiveCycleLog,
   getRecentCycleLogs,
   getCycleSymptomsByDate,
   upsertCycleSymptoms,
@@ -24,7 +29,7 @@ import { todayIST, addDaysIST, daysBetweenIST } from '../utils/istDate.js';
 
 const cycleComposer = new Composer();
 
-// Custom date input state: string(userId) -> { type: 'start' | 'end', expiresAt: number }
+// Custom date input state: string(userId) -> { type: 'start' | 'end' | 'edit_active' | 'past', expiresAt: number }
 const pendingDateInput = new Map();
 const DATE_INPUT_TTL_MS = 2 * 60 * 1000;
 
@@ -86,6 +91,40 @@ function isValidYmd(str) {
     dt.getUTCMonth() === m - 1 &&
     dt.getUTCDate() === d
   );
+}
+
+/**
+ * Parse flexible date formats into YYYY-MM-DD:
+ * Accepts YYYY-MM-DD, DD-MM-YYYY, or DD/MM/YYYY.
+ */
+function parseFlexibleDate(input) {
+  const s = String(input || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    return isValidYmd(s) ? s : null;
+  }
+  const dmy = s.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
+  if (dmy) {
+    const candidate = `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+    return isValidYmd(candidate) ? candidate : null;
+  }
+  return null;
+}
+
+/**
+ * Parse a past cycle entry: single start date OR "start to end" / "start - end".
+ */
+function parsePastCycleInput(raw) {
+  const text = String(raw || '').trim();
+  const rangeParts = text.split(/\s+(?:to|-|–|—)\s+/i);
+  if (rangeParts.length === 2) {
+    const start = parseFlexibleDate(rangeParts[0]);
+    const end = parseFlexibleDate(rangeParts[1]);
+    if (!start || !end) return null;
+    return { start, end };
+  }
+  const single = parseFlexibleDate(text);
+  if (!single) return null;
+  return { start: single, end: null };
 }
 
 // ----------------- Prediction Engine -----------------
@@ -286,16 +325,28 @@ async function renderSymptomsPanel(userId) {
   return { text, keyboard };
 }
 
-function renderCustomDateMenu() {
+function renderCustomDateMenu(hasActive = false) {
   const text = [
     '<b>Custom Date Entry</b>',
     '─────────────────────────────',
-    'Choose whether to log a custom period <b>start</b> or <b>end</b> date (IST):',
+    hasActive
+      ? 'You can edit your active period start date, set its end date, or log an earlier past cycle.'
+      : 'Log a custom start date or add a previous cycle to calibrate your averages.',
+    '',
+    '<i>Accepted formats:</i> <code>YYYY-MM-DD</code>, <code>DD-MM-YYYY</code>, or <code>DD/MM/YYYY</code> (IST).',
   ].join('\n');
 
-  const keyboard = new InlineKeyboard()
-    .text('🩸 Custom Start Date', 'cycle:date:start')
-    .text('✅ Custom End Date', 'cycle:date:end')
+  const keyboard = new InlineKeyboard();
+  if (hasActive) {
+    keyboard
+      .text('✏️ Edit Active Start Date', 'cycle:date:edit_active')
+      .text('✅ Custom End Date', 'cycle:date:end')
+      .row();
+  } else {
+    keyboard.text('🩸 Custom Start Date', 'cycle:date:start').row();
+  }
+  keyboard
+    .text('➕ Log Past Cycle', 'cycle:date:past')
     .row()
     .text('« Back', 'cycle:refresh');
 
@@ -361,11 +412,15 @@ function renderPrivacyMenu() {
     '─────────────────────────────',
     'Your cycle logs and symptoms are strictly private to your DM.',
     '',
-    'Tap below to download a plain-text summary of your cycle history and check-ins.',
+    'Download a plain-text summary, delete an accidental entry, or reset all cycle data to start fresh.',
   ].join('\n');
 
   const keyboard = new InlineKeyboard()
     .text('📄 Export My Data (.txt)', 'cycle:export')
+    .row()
+    .text('🗑️ Delete Active / Last Entry', 'cycle:del:confirm')
+    .row()
+    .text('🧹 Reset All Cycle Data', 'cycle:reset:confirm')
     .row()
     .text('« Back', 'cycle:refresh');
 
@@ -523,35 +578,85 @@ export function registerCycleTracker(bot) {
     }
 
     const today = todayIST();
-    if (!isValidYmd(raw)) {
-      await ctx.reply('Invalid date format. Please enter <code>YYYY-MM-DD</code> (e.g. <code>2026-12-18</code>), or tap Cancel.', {
-        parse_mode: 'HTML',
-        reply_markup: new InlineKeyboard().text('❌ Cancel', 'cycle:date:cancel'),
-      });
+    const cancelKb = new InlineKeyboard().text('❌ Cancel', 'cycle:date:cancel');
+
+    if (pending.type === 'past') {
+      const parsed = parsePastCycleInput(raw);
+      if (!parsed) {
+        await ctx.reply(
+          'Invalid format. Enter a past start date or range:\n• <code>2026-11-10</code> or <code>10-11-2026</code>\n• <code>2026-11-10 to 2026-11-14</code>',
+          { parse_mode: 'HTML', reply_markup: cancelKb }
+        );
+        return;
+      }
+      if (parsed.start > today || (parsed.end && parsed.end > today)) {
+        await ctx.reply(
+          `Future dates are not allowed (today is <code>${today}</code> IST). Please enter valid past dates.`,
+          { parse_mode: 'HTML', reply_markup: cancelKb }
+        );
+        return;
+      }
+      if (parsed.end && parsed.end < parsed.start) {
+        await ctx.reply('End date cannot be earlier than start date. Please try again.', {
+          reply_markup: cancelKb,
+        });
+        return;
+      }
+
+      pendingDateInput.delete(uidKey);
+      const res = await addPastCycleLog(userId, parsed.start, parsed.end);
+      scheduleDebouncedBackup(bot);
+      const rangeText = parsed.end
+        ? `<code>${parsed.start}</code> → <code>${parsed.end}</code>`
+        : `<code>${parsed.start}</code>`;
+      await ctx.reply(
+        `Past cycle added: ${rangeText}.\nAverages updated: <b>${res.averages.avgCycleLength}d</b> cycle • <b>${res.averages.avgPeriodLength}d</b> period.`,
+        { parse_mode: 'HTML' }
+      );
+      const { text, keyboard } = await renderCycleDashboard(userId);
+      await ctx.reply(text, { parse_mode: 'HTML', reply_markup: keyboard });
       return;
     }
 
-    if (raw > today) {
-      await ctx.reply(`Future dates are not allowed (today is <code>${today}</code> IST). Please enter a valid past or today's date.`, {
-        parse_mode: 'HTML',
-        reply_markup: new InlineKeyboard().text('❌ Cancel', 'cycle:date:cancel'),
-      });
+    const parsedDate = parseFlexibleDate(raw);
+    if (!parsedDate) {
+      await ctx.reply(
+        'Invalid date format. Please enter <code>YYYY-MM-DD</code> (e.g., <code>2026-12-09</code>) or <code>DD-MM-YYYY</code> (e.g., <code>09-12-2026</code>).',
+        { parse_mode: 'HTML', reply_markup: cancelKb }
+      );
+      return;
+    }
+
+    if (parsedDate > today) {
+      await ctx.reply(
+        `Future dates are not allowed (today is <code>${today}</code> IST). Please enter a valid past or today's date.`,
+        { parse_mode: 'HTML', reply_markup: cancelKb }
+      );
       return;
     }
 
     pendingDateInput.delete(uidKey);
 
-    if (pending.type === 'start') {
-      const res = await startCycleLog(userId, raw);
+    if (pending.type === 'edit_active') {
+      const res = await updateActiveCycleStartDate(userId, parsedDate);
+      scheduleDebouncedBackup(bot);
+      await ctx.reply(
+        res.updated
+          ? `Active period start date updated to <code>${parsedDate}</code>. Predictions recalculated.`
+          : 'No active period found to edit.',
+        { parse_mode: 'HTML' }
+      );
+    } else if (pending.type === 'start') {
+      const res = await startCycleLog(userId, parsedDate);
       scheduleDebouncedBackup(bot);
       await ctx.reply(
         res.created
-          ? `Period start logged for <code>${raw}</code>.`
-          : `You already have an active period (started <code>${res.log.start_date}</code>). End it first before starting a new one.`,
+          ? `Period start logged for <code>${parsedDate}</code>.`
+          : `You already have an active period (started <code>${res.log.start_date}</code>). Use <b>Custom Date → Edit Active Start Date</b> to update it.`,
         { parse_mode: 'HTML' }
       );
     } else {
-      const res = await endCycleLog(userId, raw);
+      const res = await endCycleLog(userId, parsedDate);
       scheduleDebouncedBackup(bot);
       await ctx.reply(
         res.ended
@@ -729,21 +834,44 @@ export function registerCycleTracker(bot) {
     // Custom Date Entry
     if (action === 'date:menu') {
       await ctx.answerCallbackQuery();
-      return editPanel(ctx, renderCustomDateMenu());
+      const active = await getActiveCycleLog(userId);
+      return editPanel(ctx, renderCustomDateMenu(Boolean(active)));
     }
 
-    if (action === 'date:start' || action === 'date:end') {
-      const type = action === 'date:start' ? 'start' : 'end';
+    if (action === 'date:start' || action === 'date:end' || action === 'date:edit_active' || action === 'date:past') {
+      const type = action.slice('date:'.length);
       pendingDateInput.set(String(userId), {
         type,
         expiresAt: Date.now() + DATE_INPUT_TTL_MS,
       });
       await ctx.answerCallbackQuery();
+
+      if (type === 'past') {
+        return editPanel(ctx, {
+          text: [
+            '<b>Log Past Cycle</b>',
+            '─────────────────────────────',
+            'Reply in DM with a previous cycle start date, or start &amp; end range:',
+            `• <code>2026-11-10</code> or <code>10-11-2026</code>`,
+            `• <code>2026-11-10 to 2026-11-14</code>`,
+            `• <code>10/11/2026 to 14/11/2026</code>`,
+            '',
+            '<i>Expires in 2 minutes.</i>',
+          ].join('\n'),
+          keyboard: new InlineKeyboard().text('❌ Cancel', 'cycle:date:cancel'),
+        });
+      }
+
+      const titleMap = {
+        start: 'Enter Custom Start Date',
+        end: 'Enter Custom End Date',
+        edit_active: 'Edit Active Start Date',
+      };
       return editPanel(ctx, {
         text: [
-          `<b>Enter Custom ${type === 'start' ? 'Start' : 'End'} Date</b>`,
+          `<b>${titleMap[type]}</b>`,
           '─────────────────────────────',
-          `Reply in DM with <code>YYYY-MM-DD</code> (e.g., <code>${today}</code>).`,
+          `Reply in DM with <code>YYYY-MM-DD</code> (e.g., <code>${today}</code>) or <code>DD-MM-YYYY</code> / <code>DD/MM/YYYY</code>.`,
           '<i>Expires in 2 minutes.</i>',
         ].join('\n'),
         keyboard: new InlineKeyboard().text('❌ Cancel', 'cycle:date:cancel'),
@@ -761,6 +889,65 @@ export function registerCycleTracker(bot) {
     if (action === 'privacy') {
       await ctx.answerCallbackQuery();
       return editPanel(ctx, renderPrivacyMenu());
+    }
+
+    if (action === 'del:confirm') {
+      const active = await getActiveCycleLog(userId);
+      const recent = await getRecentCycleLogs(userId, 1);
+      const target = active || recent[0];
+      if (!target) {
+        return ctx.answerCallbackQuery({ text: 'No cycle entries to delete.', show_alert: true });
+      }
+      await ctx.answerCallbackQuery();
+      const label = target.end_date
+        ? `<code>${target.start_date}</code> → <code>${target.end_date}</code>`
+        : `Active period (started <code>${target.start_date}</code>)`;
+      return editPanel(ctx, {
+        text: [
+          '<b>Confirm Delete Entry</b>',
+          '─────────────────────────────',
+          `Remove ${label}?`,
+          '',
+          '<i>This will not be saved as a completed period.</i>',
+        ].join('\n'),
+        keyboard: new InlineKeyboard()
+          .text('✅ Confirm', 'cycle:del:yes')
+          .text('❌ Cancel', 'cycle:privacy'),
+      });
+    }
+
+    if (action === 'del:yes') {
+      const res = await deleteLatestCycleLog(userId);
+      scheduleDebouncedBackup(bot);
+      await ctx.answerCallbackQuery({
+        text: res.deleted ? 'Entry deleted.' : 'No entry found.',
+      });
+      const view = await renderCycleDashboard(userId);
+      return editPanel(ctx, view);
+    }
+
+    if (action === 'reset:confirm') {
+      await ctx.answerCallbackQuery();
+      return editPanel(ctx, {
+        text: [
+          '<b>Confirm Reset All Cycle Data</b>',
+          '─────────────────────────────',
+          'This will permanently clear all saved cycles, period logs, and mood/symptom check-ins so you can start completely fresh.',
+          '',
+          '<i>Your reminder settings and partner link will be kept.</i>',
+        ].join('\n'),
+        keyboard: new InlineKeyboard()
+          .text('✅ Confirm Reset', 'cycle:reset:yes')
+          .text('❌ Cancel', 'cycle:privacy'),
+      });
+    }
+
+    if (action === 'reset:yes') {
+      await resetUserCycleData(userId);
+      scheduleDebouncedBackup(bot);
+      await ctx.answerCallbackQuery({ text: 'All cycle data reset.' });
+      const view = await renderCycleDashboard(userId);
+      return editPanel(ctx, view);
     }
 
     if (action === 'export') {

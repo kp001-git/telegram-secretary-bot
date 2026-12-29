@@ -3218,6 +3218,102 @@ export async function endCycleLog(userId, endDateIST) {
   };
 }
 
+export async function updateActiveCycleStartDate(userId, startDateIST) {
+  const uid = String(userId);
+  const active = await getActiveCycleLog(uid);
+  if (!active) {
+    return { updated: false, log: null };
+  }
+
+  await db.execute({
+    sql: 'UPDATE cycle_logs SET start_date = ? WHERE id = ? AND user_id = ?',
+    args: [String(startDateIST), Number(active.id), uid],
+  });
+
+  const averages = await recalculateCycleAverages(uid);
+  return {
+    updated: true,
+    log: { ...active, start_date: String(startDateIST) },
+    averages,
+  };
+}
+
+export async function addPastCycleLog(userId, startDateIST, endDateIST = null) {
+  const uid = String(userId);
+  await getOrCreateCycleProfile(uid);
+
+  const nowIso = new Date().toISOString();
+  const safeEnd = endDateIST && String(endDateIST) >= String(startDateIST) ? String(endDateIST) : null;
+  const res = await db.execute({
+    sql: `
+      INSERT INTO cycle_logs (user_id, start_date, end_date, flow_level, notes, created_at)
+      VALUES (?, ?, ?, NULL, NULL, ?)
+    `,
+    args: [uid, String(startDateIST), safeEnd, nowIso],
+  });
+
+  const averages = await recalculateCycleAverages(uid);
+  const newId = res.lastInsertRowid ? Number(res.lastInsertRowid) : null;
+  return {
+    created: true,
+    log: {
+      id: newId,
+      user_id: uid,
+      start_date: String(startDateIST),
+      end_date: safeEnd,
+      created_at: nowIso,
+    },
+    averages,
+  };
+}
+
+export async function deleteLatestCycleLog(userId) {
+  const uid = String(userId);
+  const active = await getActiveCycleLog(uid);
+  let target = active;
+
+  if (!target) {
+    const recent = await getRecentCycleLogs(uid, 1);
+    target = recent[0] || null;
+  }
+
+  if (!target) {
+    return { deleted: false, log: null };
+  }
+
+  await db.execute({
+    sql: 'DELETE FROM cycle_logs WHERE id = ? AND user_id = ?',
+    args: [Number(target.id), uid],
+  });
+
+  await recalculateCycleAverages(uid);
+  return { deleted: true, log: target };
+}
+
+export async function resetUserCycleData(userId) {
+  const uid = String(userId);
+  await db.batch(
+    [
+      { sql: 'DELETE FROM cycle_logs WHERE user_id = ?', args: [uid] },
+      { sql: 'DELETE FROM cycle_symptoms WHERE user_id = ?', args: [uid] },
+      {
+        sql: `
+          UPDATE cycle_profiles
+          SET avg_cycle_length = 28,
+              avg_period_length = 5,
+              last_reminder_date = NULL,
+              last_partner_reminder_date = NULL,
+              updated_at = ?
+          WHERE user_id = ?
+        `,
+        args: [new Date().toISOString(), uid],
+      },
+    ],
+    'write'
+  );
+  return { reset: true };
+}
+
 export async function exportAllCycleData() {
   const [profiles, logs, symptoms] = await Promise.all([
     db.execute('SELECT * FROM cycle_profiles').then((r) => r.rows || []).catch(() => []),
