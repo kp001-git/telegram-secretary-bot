@@ -11,6 +11,11 @@ const REQUEST_TIMEOUT_MS = 8000;
 const animeCache = { items: [], fetchedAt: 0, lastFailedAt: 0, loading: null };
 const actorCache = { items: [], fetchedAt: 0, lastFailedAt: 0, loading: null };
 const recentGroupTargets = new Map(); // chatId -> string[] (last 5 user IDs)
+const recentPoolPicks = new Map(); // `${chatId}:${source}` -> { seen: Set<string>, last: string | null }
+
+function normalizeName(name) {
+  return String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
 
 function formatErr(err) {
   return err?.cause?.message || err?.cause?.code || err?.message || String(err);
@@ -23,6 +28,48 @@ function sleep(ms) {
 function pickRandom(arr) {
   if (!arr || arr.length === 0) return null;
   return arr[Math.floor(Math.random() * arr.length)];
+}
+
+/**
+ * Pick a random item from `arr` without repeating until the full pool for
+ * `${chatId}:${source}` is exhausted, then reset for a fresh cycle.
+ */
+export function pickWithoutRepeat(arr, chatId, source) {
+  if (!arr || arr.length === 0) return null;
+
+  // Deduplicate by normalized name as a safety net
+  const dedupSeen = new Set();
+  const pool = [];
+  for (const item of arr) {
+    const key = normalizeName(item?.name);
+    if (!key || dedupSeen.has(key)) continue;
+    dedupSeen.add(key);
+    pool.push(item);
+  }
+  if (pool.length === 0) return null;
+
+  const stateKey = `${chatId}:${source}`;
+  let state = recentPoolPicks.get(stateKey);
+  if (!state) {
+    state = { seen: new Set(), last: null };
+    recentPoolPicks.set(stateKey, state);
+  }
+
+  let candidates = pool.filter((item) => !state.seen.has(normalizeName(item.name)));
+
+  // Full pool exhausted -> reset cycle (and avoid repeating the immediately preceding item if pool > 1)
+  if (candidates.length === 0) {
+    state.seen.clear();
+    candidates = pool.length > 1 && state.last
+      ? pool.filter((item) => normalizeName(item.name) !== state.last)
+      : pool;
+  }
+
+  const picked = pickRandom(candidates);
+  const pickedKey = normalizeName(picked.name);
+  state.seen.add(pickedKey);
+  state.last = pickedKey;
+  return picked;
 }
 
 async function fetchJsonWithTimeout(url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
@@ -309,16 +356,16 @@ async function handleSmashOrPass(ctx) {
   // Anime or Actor output: strictly photo with name caption only (with automatic cross-source fallback)
   let subject = null;
   if (source === 'actor') {
-    subject = pickRandom(await loadActorPool());
+    subject = pickWithoutRepeat(await loadActorPool(), chatId, 'actor');
     if (!subject) {
       source = 'anime';
     }
   }
   if (source === 'anime') {
-    subject = pickRandom(await loadAnimePool());
+    subject = pickWithoutRepeat(await loadAnimePool(), chatId, 'anime');
     // Cross-source fallback: if anime fails and TMDB is configured, try actor pool
     if (!subject && hasTmdbKey) {
-      subject = pickRandom(await loadActorPool());
+      subject = pickWithoutRepeat(await loadActorPool(), chatId, 'actor');
       if (subject) source = 'actor';
     }
   }
