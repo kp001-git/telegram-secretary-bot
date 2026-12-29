@@ -20,6 +20,10 @@ import {
   ACCOUNTING_BANK,
   PSYCHOLOGY_BANK,
   WRITING_BANK,
+  SPORTS_BANK,
+  TECH_BANK,
+  MATH_BANK,
+  HUMAN_VALUES_BANK,
 } from './data/quizBanks.js';
 
 export const quizComposer = new Composer();
@@ -27,6 +31,7 @@ export const quizComposer = new Composer();
 const DEV_FOOTER = 'dev: <a href="https://t.me/souldumpp">Soul</a>';
 
 // ----------------- Standalone Category Definitions -----------------
+// 18 standalone categories (clean 2x9 grid) under 🎲 Mixed
 export const QUIZ_CATEGORIES = {
   geography:    { label: 'Geography', emoji: '🌍', opentdbId: 22 },
   flags:        { label: 'Flags', emoji: '🚩' },
@@ -34,15 +39,18 @@ export const QUIZ_CATEGORIES = {
   nature:       { label: 'Nature', emoji: '🌿' },
   history:      { label: 'History', emoji: '🏛️', opentdbId: 23 },
   books:        { label: 'Books', emoji: '📚', opentdbId: 10 },
-  movies:       { label: 'Movies', emoji: '🎬', opentdbId: 11 },
-  tv:           { label: 'TV Shows', emoji: '📺', opentdbId: 14 },
+  movies_tv:    { label: 'Movies & TV', emoji: '🎬' },
   music:        { label: 'Music', emoji: '🎵', opentdbId: 12 },
-  general:      { label: 'General Knowledge', emoji: '🧠', opentdbId: 9 },
+  general:      { label: 'General Knowledge', emoji: '💡', opentdbId: 9 },
   accounting:   { label: 'Accounting', emoji: '📊' },
   microbiology: { label: 'Microbiology', emoji: '🦠' },
   immunology:   { label: 'Immunology', emoji: '🛡️' },
   psychology:   { label: 'Psychology & Emotion', emoji: '🧠' },
   writing:      { label: 'Writing', emoji: '🪶' },
+  sports:       { label: 'Sports', emoji: '⚽' },
+  tech:         { label: 'Tech', emoji: '💻' },
+  math:         { label: 'Math', emoji: '📐' },
+  human_values: { label: 'Human Values', emoji: '🤝' },
   mixed:        { label: 'Mixed', emoji: '🎲' },
 };
 
@@ -124,6 +132,12 @@ async function isGroupAdmin(api, chatId, userId) {
 function resolveCategoryKey(input) {
   if (!input) return null;
   const norm = String(input).trim().toLowerCase();
+  if (norm === 'movies' || norm === 'movie' || norm === 'film' || norm === 'tv' || norm === 'tvshows' || norm === 'shows') {
+    return 'movies_tv';
+  }
+  if (norm === 'values' || norm === 'uhv' || norm === 'humanvalues') {
+    return 'human_values';
+  }
   if (QUIZ_CATEGORIES[norm]) return norm;
   for (const k of CATEGORY_KEYS) {
     if (k.includes(norm) || QUIZ_CATEGORIES[k].label.toLowerCase().includes(norm)) {
@@ -294,6 +308,49 @@ async function fetchQuestionsForCategory(categoryKey, chatId, count = 3, difficu
     return filterAndRememberQuestions(chatId, 'writing', pool, count);
   }
 
+  if (categoryKey === 'sports') {
+    const byDiff = SPORTS_BANK.filter((q) => q.difficulty === difficulty);
+    const pool = byDiff.length >= count ? byDiff : SPORTS_BANK;
+    return filterAndRememberQuestions(chatId, 'sports', pool, count);
+  }
+
+  if (categoryKey === 'tech') {
+    const byDiff = TECH_BANK.filter((q) => q.difficulty === difficulty);
+    const pool = byDiff.length >= count ? byDiff : TECH_BANK;
+    return filterAndRememberQuestions(chatId, 'tech', pool, count);
+  }
+
+  if (categoryKey === 'math') {
+    const byDiff = MATH_BANK.filter((q) => q.difficulty === difficulty);
+    const pool = byDiff.length >= count ? byDiff : MATH_BANK;
+    return filterAndRememberQuestions(chatId, 'math', pool, count);
+  }
+
+  if (categoryKey === 'human_values') {
+    const byDiff = HUMAN_VALUES_BANK.filter((q) => q.difficulty === difficulty);
+    const pool = byDiff.length >= count ? byDiff : HUMAN_VALUES_BANK;
+    return filterAndRememberQuestions(chatId, 'human_values', pool, count);
+  }
+
+  if (categoryKey === 'movies_tv') {
+    const perSource = Math.max(Math.ceil(count / 2) + 2, 4);
+    const [movieQs, tvQs] = await Promise.all([
+      fetchOpenTdbQuestions(11, perSource, difficulty),
+      fetchOpenTdbQuestions(14, perSource, difficulty),
+    ]);
+    let combined = [...movieQs, ...tvQs];
+    if (combined.length < count) {
+      const [movieAny, tvAny] = await Promise.all([
+        fetchOpenTdbQuestions(11, perSource, null),
+        fetchOpenTdbQuestions(14, perSource, null),
+      ]);
+      combined = [...combined, ...movieAny, ...tvAny];
+    }
+    if (combined.length >= count) {
+      return filterAndRememberQuestions(chatId, 'movies_tv', combined, count);
+    }
+  }
+
   if (categoryKey === 'accounting') {
     try {
       const dbQs = await getRandomQuizQuestions('accountancy', Math.max(count, 6), []);
@@ -341,6 +398,10 @@ async function fetchQuestionsForCategory(categoryKey, chatId, count = 3, difficu
       ...ACCOUNTING_BANK.slice(0, 4),
       ...PSYCHOLOGY_BANK.slice(0, 5),
       ...WRITING_BANK.slice(0, 5),
+      ...SPORTS_BANK.slice(0, 5),
+      ...TECH_BANK.slice(0, 5),
+      ...MATH_BANK.slice(0, 5),
+      ...HUMAN_VALUES_BANK.slice(0, 5),
     ];
     const apiQs = await fetchOpenTdbQuestions(9, Math.min(count, 6), difficulty);
     return filterAndRememberQuestions(chatId, 'mixed', [...apiQs, ...pool], count);
@@ -374,7 +435,7 @@ function renderSetupCard(starterName) {
     '<blockquote>',
     '<b>✦ KAEL QUIZ ARENA ✦</b>',
     `Starter: ${escapeHtml(starterName)}`,
-    'Choose a standalone category below:',
+    'Pick a category (5 questions):',
     '</blockquote>',
   ].join('\n');
 }
