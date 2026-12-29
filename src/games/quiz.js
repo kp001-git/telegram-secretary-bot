@@ -202,6 +202,9 @@ export function prepareQuestionForPoll(q, roundNumber = 1, totalRounds = 3) {
   const fullPollQuestion = `${prefix}${cleanQText}`;
 
   let cleanExplanation = q.explanation ? String(q.explanation).trim().replace(/\s+/g, ' ') : undefined;
+  if (cleanExplanation && /^the correct answer is[:\s]/i.test(cleanExplanation)) {
+    cleanExplanation = undefined;
+  }
   if (cleanExplanation && cleanExplanation.length > 190) {
     cleanExplanation = cleanExplanation.slice(0, 187) + '...';
   }
@@ -472,28 +475,15 @@ async function runQuizMatch(game, api) {
     }
     game.currentRoundCorrect = new Set();
 
-    // Post brief 1-line explanation + live scoreboard between questions (skip empty/placeholder explanations)
-    const rawExp = String(pollPayload?.explanation || '').trim();
-    const hasRealExplanation = rawExp.length > 0 && !/^the correct answer is[:\s]/i.test(rawExp);
-    const explanationLine = hasRealExplanation
-      ? `<b>Why / Fun fact:</b> ${escapeHtml(rawExp)}`
-      : null;
-
     if (roundIndex < totalQuestions - 1) {
-      const lines = [];
-      if (explanationLine) lines.push(explanationLine);
       if (game.isBlitz && game.scores.size > 0) {
         const sorted = Array.from(game.scores.values()).sort((a, b) => b.points - a.points || b.correctCount - a.correctCount);
         const topLines = sorted.slice(0, 5).map((p, i) => `${i + 1}. ${escapeHtml(p.name)} — <b>${p.points} pts</b>`);
-        if (lines.length > 0) lines.push('');
-        lines.push('<b>Live Blitz Scoreboard:</b>', ...topLines);
-      }
-      if (lines.length > 0) {
-        await api.sendMessage(game.chatId, lines.join('\n'), { parse_mode: 'HTML' }).catch(() => {});
+        await api
+          .sendMessage(game.chatId, ['<b>Live Blitz Scoreboard:</b>', ...topLines].join('\n'), { parse_mode: 'HTML' })
+          .catch(() => {});
       }
       await sleep(1500);
-    } else if (explanationLine) {
-      await api.sendMessage(game.chatId, explanationLine, { parse_mode: 'HTML' }).catch(() => {});
     }
   }
 
@@ -582,7 +572,7 @@ async function finalizeQuizMatch(game, api) {
 
   const keyboard = new InlineKeyboard()
     .text(
-      game.isBlitz ? '⚡ Play Blitz Again' : '🔁 Next Question',
+      game.isBlitz ? '⚡ Play Blitz Again' : '🔁 Play Again (5 Qs)',
       game.isBlitz ? `quiz_blitz_again:${game.category}:${totalQuestions}` : `quiz_next:${game.category}:${game.difficulty}`
     )
     .text('🏆 Leaderboard', `quiz_lb_open:${game.chatId}`);
@@ -686,7 +676,7 @@ quizComposer.command('quiz', async (ctx) => {
       await ctx.reply(`Starting <b>${catMeta.emoji} ${catMeta.label}</b> (${diffMeta.emoji} ${diffMeta.label})...`, {
         parse_mode: 'HTML',
       });
-      return launchMatch(ctx.api, chatId, starterId, starterName, catKey, diffKey, 1, false);
+      return launchMatch(ctx.api, chatId, starterId, starterName, catKey, diffKey, 5, false);
     }
 
     if (catKey) {
@@ -916,12 +906,12 @@ quizComposer.callbackQuery(/^quiz_diff:([a-z_]+):(easy|medium|hard):(.+)$/, asyn
   await ctx.answerCallbackQuery({ text: 'Starting...' });
   await ctx
     .editMessageText(
-      `<blockquote><b>✦ QUIZ ARENA ✦</b>\nCategory: <b>${meta.emoji} ${meta.label}</b>\nDifficulty: <b>${diffMeta.emoji} ${diffMeta.label}</b>\nPreparing question...</blockquote>`,
+      `<blockquote><b>✦ QUIZ ARENA ✦</b>\nCategory: <b>${meta.emoji} ${meta.label}</b>\nDifficulty: <b>${diffMeta.emoji} ${diffMeta.label}</b>\nPreparing 5 questions...</blockquote>`,
       { parse_mode: 'HTML' }
     )
     .catch(() => {});
 
-  game.questions = await fetchQuestionsForCategory(categoryKey, game.chatId, 1, difficulty);
+  game.questions = await fetchQuestionsForCategory(categoryKey, game.chatId, 5, difficulty);
   if (game.status !== 'loading') return;
   runQuizMatch(game, ctx.api).catch((err) => {
     console.error('Error running quiz match:', err.message);
@@ -948,11 +938,11 @@ quizComposer.callbackQuery(/^quiz_cancel:(.+)$/, async (ctx) => {
     .catch(() => {});
 });
 
-// One-tap Replay: Next Question (Standard Quiz)
+// One-tap Replay: Play Again (5 Qs, Standard Quiz)
 quizComposer.callbackQuery(/^quiz_next:([a-z_]+):(easy|medium|hard)$/, async (ctx) => {
   const categoryKey = ctx.match[1];
   const difficulty = ctx.match[2];
-  await ctx.answerCallbackQuery({ text: 'Loading next question...' });
+  await ctx.answerCallbackQuery({ text: 'Loading 5 questions...' });
   if (findActiveChatGame(ctx.chat.id)) {
     return ctx.reply('⚠️ A Quiz session is already running here!');
   }
@@ -963,7 +953,7 @@ quizComposer.callbackQuery(/^quiz_next:([a-z_]+):(easy|medium|hard)$/, async (ct
     ctx.from.first_name || ctx.from.username || 'Player',
     categoryKey,
     difficulty,
-    1,
+    5,
     false
   );
 });
