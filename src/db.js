@@ -156,6 +156,16 @@ await db.execute(`
 `);
 
 await db.execute(`
+  CREATE TABLE IF NOT EXISTS quiz_seen_questions (
+    chat_id TEXT NOT NULL,
+    scope_key TEXT NOT NULL,
+    question_fp TEXT NOT NULL,
+    seen_at INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, scope_key, question_fp)
+  );
+`);
+
+await db.execute(`
   CREATE TABLE IF NOT EXISTS user_economy (
     user_id INTEGER PRIMARY KEY,
     username TEXT,
@@ -993,7 +1003,7 @@ export async function updateQuizUserStats(playerStats = [], categoryKey = 'mixed
 export async function getRandomQuizQuestions(category, limit = 3, excludeIds = []) {
   try {
     const cleanCategory = String(category).trim().toLowerCase();
-    const safeLimit = Math.max(1, Math.min(10, parseInt(limit, 10) || 3));
+    const safeLimit = Math.max(1, Math.min(100, parseInt(limit, 10) || 3));
 
     let sql = `SELECT id, category, question, options_json, correct_index, explanation 
                FROM quiz_questions 
@@ -1030,6 +1040,53 @@ export async function getRandomQuizQuestions(category, limit = 3, excludeIds = [
   } catch (err) {
     console.error(`[DB Quiz Error] Error querying category '${category}':`, err.message);
     return [];
+  }
+}
+
+/**
+ * Persistent Quiz anti-repeat helpers backed by quiz_seen_questions.
+ */
+export async function getSeenQuizFingerprints(chatId, scopeKey) {
+  try {
+    const res = await db.execute({
+      sql: 'SELECT question_fp FROM quiz_seen_questions WHERE chat_id = ? AND scope_key = ?',
+      args: [String(chatId), String(scopeKey)],
+    });
+    return new Set((res.rows || []).map((r) => String(r.question_fp)));
+  } catch (err) {
+    console.error(`[DB Quiz] Failed to load seen fingerprints (${scopeKey}):`, err.message);
+    return new Set();
+  }
+}
+
+export async function markQuizFingerprintsSeen(chatId, scopeKey, fingerprints = []) {
+  const valid = [...new Set(fingerprints.map((fp) => String(fp || '').trim()).filter(Boolean))];
+  if (valid.length === 0) return;
+
+  const now = Date.now();
+  const statements = valid.map((fp) => ({
+    sql: `
+      INSERT OR IGNORE INTO quiz_seen_questions (chat_id, scope_key, question_fp, seen_at)
+      VALUES (?, ?, ?, ?)
+    `,
+    args: [String(chatId), String(scopeKey), fp, now],
+  }));
+
+  try {
+    await db.batch(statements, 'write');
+  } catch (err) {
+    console.error(`[DB Quiz] Failed to mark seen fingerprints (${scopeKey}):`, err.message);
+  }
+}
+
+export async function clearSeenQuizFingerprints(chatId, scopeKey) {
+  try {
+    await db.execute({
+      sql: 'DELETE FROM quiz_seen_questions WHERE chat_id = ? AND scope_key = ?',
+      args: [String(chatId), String(scopeKey)],
+    });
+  } catch (err) {
+    console.error(`[DB Quiz] Failed to clear seen fingerprints (${scopeKey}):`, err.message);
   }
 }
 

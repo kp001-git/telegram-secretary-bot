@@ -7,6 +7,9 @@ import {
   deductBits,
   getUserEconomy,
   getRandomQuizQuestions,
+  getSeenQuizFingerprints,
+  markQuizFingerprintsSeen,
+  clearSeenQuizFingerprints,
   updateQuizUserStats,
   getQuizUserStats,
 } from '../db.js';
@@ -71,9 +74,6 @@ const CHALLENGE_LOBBY_TIMEOUT_MS = 2 * 60 * 1000; // 2 minutes
 export const activeQuizGames = new Map();
 // pollToGameMap: pollId -> { gameId, roundIndex, correctIndex, chatId, questionSentAt, fastestCorrectUserId }
 export const pollToGameMap = new Map();
-// recentQuizQuestions: `${chatId}:${category}` -> string[] (last ~30 question keys/hashes)
-const recentQuizQuestions = new Map();
-const MAX_RECENT_QUESTIONS = 30;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -153,40 +153,49 @@ function questionFingerprint(q) {
   return String(q.question || '').trim().toLowerCase().slice(0, 80);
 }
 
-function filterAndRememberQuestions(chatId, categoryKey, candidates, count) {
-  const cacheKey = `${chatId}:${categoryKey}`;
-  const allKey = `${chatId}:__all__`;
-  const catRecentSet = new Set(recentQuizQuestions.get(cacheKey) || []);
-  const allRecentSet = new Set(recentQuizQuestions.get(allKey) || []);
+async function filterAndRememberQuestions(chatId, categoryKey, difficulty, candidates, count) {
+  const scopeKey = `${categoryKey}:${difficulty || 'medium'}`;
 
-  // Prefer questions not seen in this category OR across any category in this chat
-  let fresh = candidates.filter((q) => {
+  // Deduplicate candidates within this pool so a single round never contains duplicates
+  const seenInPool = new Set();
+  const uniquePool = [];
+  for (const q of candidates || []) {
     const fp = questionFingerprint(q);
-    return !catRecentSet.has(fp) && !allRecentSet.has(fp);
-  });
-
-  // Fallback 1: avoid only this category's recent list
-  if (fresh.length < count) {
-    fresh = candidates.filter((q) => !catRecentSet.has(questionFingerprint(q)));
+    if (!fp || seenInPool.has(fp)) continue;
+    seenInPool.add(fp);
+    uniquePool.push(q);
   }
 
-  // Fallback 2: reset category history when exhausted
-  if (fresh.length < count) {
-    recentQuizQuestions.delete(cacheKey);
-    fresh = [...candidates];
+  if (uniquePool.length <= count) {
+    const picked = shuffle(uniquePool);
+    await markQuizFingerprintsSeen(chatId, scopeKey, picked.map(questionFingerprint));
+    return picked;
   }
 
-  const picked = shuffle(fresh).slice(0, count);
-  const pickedFps = picked.map(questionFingerprint).filter(Boolean);
+  let seenSet;
+  try {
+    seenSet = await getSeenQuizFingerprints(chatId, scopeKey);
+  } catch {
+    return shuffle(uniquePool).slice(0, count);
+  }
 
-  recentQuizQuestions.set(
-    cacheKey,
-    [...(recentQuizQuestions.get(cacheKey) || []), ...pickedFps].slice(-MAX_RECENT_QUESTIONS)
-  );
-  recentQuizQuestions.set(
-    allKey,
-    [...(recentQuizQuestions.get(allKey) || []), ...pickedFps].slice(-MAX_RECENT_QUESTIONS)
-  );
+  const unseen = uniquePool.filter((q) => !seenSet.has(questionFingerprint(q)));
+  let picked = [];
+
+  if (unseen.length >= count) {
+    picked = shuffle(unseen).slice(0, count);
+  } else {
+    // Pool exhausted: take all remaining unseen first, reset scope, then fill remainder without duplicates
+    picked = shuffle(unseen);
+    const pickedFps = new Set(picked.map(questionFingerprint));
+    await clearSeenQuizFingerprints(chatId, scopeKey);
+
+    const refillPool = uniquePool.filter((q) => !pickedFps.has(questionFingerprint(q)));
+    const needed = count - picked.length;
+    picked = [...picked, ...shuffle(refillPool).slice(0, needed)];
+  }
+
+  await markQuizFingerprintsSeen(chatId, scopeKey, picked.map(questionFingerprint));
   return picked;
 }
 
@@ -244,6 +253,7 @@ function buildFlagQuestions() {
   return FLAG_BANK.map((item) => {
     const options = shuffle([item.country, ...item.distractors]);
     return {
+      difficulty: item.difficulty || 'medium',
       question: `Which country does this flag belong to? ${item.emoji}`,
       options,
       correctIndex: options.indexOf(item.country),
@@ -289,47 +299,52 @@ async function fetchQuestionsForCategory(categoryKey, chatId, count = 3, difficu
   const catMeta = QUIZ_CATEGORIES[categoryKey] || QUIZ_CATEGORIES.general;
 
   if (categoryKey === 'flags') {
-    return filterAndRememberQuestions(chatId, 'flags', buildFlagQuestions(), count);
+    const allFlags = buildFlagQuestions();
+    const byDiff = allFlags.filter((q) => q.difficulty === difficulty);
+    const pool = byDiff.length >= count ? byDiff : allFlags;
+    return filterAndRememberQuestions(chatId, 'flags', difficulty, pool, count);
   }
 
   if (categoryKey === 'nature') {
-    return filterAndRememberQuestions(chatId, 'nature', NATURE_BANK, count);
+    const byDiff = NATURE_BANK.filter((q) => q.difficulty === difficulty);
+    const pool = byDiff.length >= count ? byDiff : NATURE_BANK;
+    return filterAndRememberQuestions(chatId, 'nature', difficulty, pool, count);
   }
 
   if (categoryKey === 'psychology') {
     const byDiff = PSYCHOLOGY_BANK.filter((q) => q.difficulty === difficulty);
     const pool = byDiff.length >= count ? byDiff : PSYCHOLOGY_BANK;
-    return filterAndRememberQuestions(chatId, 'psychology', pool, count);
+    return filterAndRememberQuestions(chatId, 'psychology', difficulty, pool, count);
   }
 
   if (categoryKey === 'writing') {
     const byDiff = WRITING_BANK.filter((q) => q.difficulty === difficulty);
     const pool = byDiff.length >= count ? byDiff : WRITING_BANK;
-    return filterAndRememberQuestions(chatId, 'writing', pool, count);
+    return filterAndRememberQuestions(chatId, 'writing', difficulty, pool, count);
   }
 
   if (categoryKey === 'sports') {
     const byDiff = SPORTS_BANK.filter((q) => q.difficulty === difficulty);
     const pool = byDiff.length >= count ? byDiff : SPORTS_BANK;
-    return filterAndRememberQuestions(chatId, 'sports', pool, count);
+    return filterAndRememberQuestions(chatId, 'sports', difficulty, pool, count);
   }
 
   if (categoryKey === 'tech') {
     const byDiff = TECH_BANK.filter((q) => q.difficulty === difficulty);
     const pool = byDiff.length >= count ? byDiff : TECH_BANK;
-    return filterAndRememberQuestions(chatId, 'tech', pool, count);
+    return filterAndRememberQuestions(chatId, 'tech', difficulty, pool, count);
   }
 
   if (categoryKey === 'math') {
     const byDiff = MATH_BANK.filter((q) => q.difficulty === difficulty);
     const pool = byDiff.length >= count ? byDiff : MATH_BANK;
-    return filterAndRememberQuestions(chatId, 'math', pool, count);
+    return filterAndRememberQuestions(chatId, 'math', difficulty, pool, count);
   }
 
   if (categoryKey === 'human_values') {
     const byDiff = HUMAN_VALUES_BANK.filter((q) => q.difficulty === difficulty);
     const pool = byDiff.length >= count ? byDiff : HUMAN_VALUES_BANK;
-    return filterAndRememberQuestions(chatId, 'human_values', pool, count);
+    return filterAndRememberQuestions(chatId, 'human_values', difficulty, pool, count);
   }
 
   if (categoryKey === 'movies_tv') {
@@ -347,7 +362,7 @@ async function fetchQuestionsForCategory(categoryKey, chatId, count = 3, difficu
       combined = [...combined, ...movieAny, ...tvAny];
     }
     if (combined.length >= count) {
-      return filterAndRememberQuestions(chatId, 'movies_tv', combined, count);
+      return filterAndRememberQuestions(chatId, 'movies_tv', difficulty, combined, count);
     }
   }
 
@@ -355,36 +370,42 @@ async function fetchQuestionsForCategory(categoryKey, chatId, count = 3, difficu
     try {
       const dbQs = await getRandomQuizQuestions('accountancy', Math.max(count, 6), []);
       if (dbQs && dbQs.length >= count) {
-        return filterAndRememberQuestions(chatId, 'accounting', dbQs, count);
+        return filterAndRememberQuestions(chatId, 'accounting', difficulty, dbQs, count);
       }
     } catch {}
-    return filterAndRememberQuestions(chatId, 'accounting', ACCOUNTING_BANK, count);
+    const byDiff = ACCOUNTING_BANK.filter((q) => q.difficulty === difficulty);
+    const pool = byDiff.length >= count ? byDiff : ACCOUNTING_BANK;
+    return filterAndRememberQuestions(chatId, 'accounting', difficulty, pool, count);
   }
 
   if (categoryKey === 'microbiology') {
     try {
-      const dbQs = await getRandomQuizQuestions('micro_immuno', 15, []);
+      const dbQs = await getRandomQuizQuestions('micro_immuno', 60, []);
       const filtered = (dbQs || []).filter((q) =>
-        !/immunoglob|IgG|IgA|IgM|IgE|MHC|T cell|B cell|complement|hypersens|cytokine|antibody|lymphocyte/i.test(q.question)
+        !/immunoglob|IgG|IgA|IgM|IgE|MHC|T cell|B cell|complement|hypersens|cytokine|antibody|lymphocyte|neutrophil|macrophage/i.test(q.question)
       );
       if (filtered.length >= count) {
-        return filterAndRememberQuestions(chatId, 'microbiology', filtered, count);
+        return filterAndRememberQuestions(chatId, 'microbiology', difficulty, filtered, count);
       }
     } catch {}
-    return filterAndRememberQuestions(chatId, 'microbiology', MICROBIOLOGY_BANK, count);
+    const byDiff = MICROBIOLOGY_BANK.filter((q) => q.difficulty === difficulty);
+    const pool = byDiff.length >= count ? byDiff : MICROBIOLOGY_BANK;
+    return filterAndRememberQuestions(chatId, 'microbiology', difficulty, pool, count);
   }
 
   if (categoryKey === 'immunology') {
     try {
-      const dbQs = await getRandomQuizQuestions('micro_immuno', 15, []);
+      const dbQs = await getRandomQuizQuestions('micro_immuno', 60, []);
       const filtered = (dbQs || []).filter((q) =>
         /immunoglob|IgG|IgA|IgM|IgE|MHC|T cell|B cell|complement|hypersens|cytokine|antibody|lymphocyte|neutrophil|macrophage/i.test(q.question)
       );
       if (filtered.length >= count) {
-        return filterAndRememberQuestions(chatId, 'immunology', filtered, count);
+        return filterAndRememberQuestions(chatId, 'immunology', difficulty, filtered, count);
       }
     } catch {}
-    return filterAndRememberQuestions(chatId, 'immunology', IMMUNOLOGY_BANK, count);
+    const byDiff = IMMUNOLOGY_BANK.filter((q) => q.difficulty === difficulty);
+    const pool = byDiff.length >= count ? byDiff : IMMUNOLOGY_BANK;
+    return filterAndRememberQuestions(chatId, 'immunology', difficulty, pool, count);
   }
 
   if (categoryKey === 'mixed') {
@@ -404,7 +425,7 @@ async function fetchQuestionsForCategory(categoryKey, chatId, count = 3, difficu
       ...HUMAN_VALUES_BANK.slice(0, 5),
     ];
     const apiQs = await fetchOpenTdbQuestions(9, Math.min(count, 6), difficulty);
-    return filterAndRememberQuestions(chatId, 'mixed', [...apiQs, ...pool], count);
+    return filterAndRememberQuestions(chatId, 'mixed', difficulty, [...apiQs, ...pool], count);
   }
 
   if (catMeta.opentdbId) {
@@ -414,16 +435,20 @@ async function fetchQuestionsForCategory(categoryKey, chatId, count = 3, difficu
       apiQs = await fetchOpenTdbQuestions(catMeta.opentdbId, Math.max(count + 2, 6), null);
     }
     if (apiQs.length >= count) {
-      return filterAndRememberQuestions(chatId, categoryKey, apiQs, count);
+      return filterAndRememberQuestions(chatId, categoryKey, difficulty, apiQs, count);
     }
   }
 
   // Reliable local fallbacks per standalone category; return null if live API is unavailable
   if (categoryKey === 'geography') {
-    return filterAndRememberQuestions(chatId, 'geography', GEOGRAPHY_BANK, count);
+    const byDiff = GEOGRAPHY_BANK.filter((q) => q.difficulty === difficulty);
+    const pool = byDiff.length >= count ? byDiff : GEOGRAPHY_BANK;
+    return filterAndRememberQuestions(chatId, 'geography', difficulty, pool, count);
   }
   if (categoryKey === 'science') {
-    return filterAndRememberQuestions(chatId, 'science', SCIENCE_BANK, count);
+    const byDiff = SCIENCE_BANK.filter((q) => q.difficulty === difficulty);
+    const pool = byDiff.length >= count ? byDiff : SCIENCE_BANK;
+    return filterAndRememberQuestions(chatId, 'science', difficulty, pool, count);
   }
   return null;
 }
