@@ -410,7 +410,7 @@ function findActiveChatGame(chatId) {
 async function runQuizMatch(game, api) {
   game.status = 'playing';
   const totalQuestions = game.questions.length;
-  const openPeriod = game.isBlitz ? 15 : 25;
+  const openPeriod = 15;
 
   for (let roundIndex = 0; roundIndex < totalQuestions; roundIndex++) {
     if (game.status !== 'playing') break;
