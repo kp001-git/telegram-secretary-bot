@@ -247,15 +247,11 @@ async function renderBeeLeaderboard(chatId, viewMode = 'group') {
 }
 
 export function registerSpellingBeeFeature(bot) {
-  // /spellingbee (alias /bee)
+  // /spellingbee (alias /bee) — works in both DMs and groups
   beeComposer.command(['spellingbee', 'bee'], async (ctx) => {
-    if (ctx.chat?.type !== 'group' && ctx.chat?.type !== 'supergroup') {
-      return ctx.reply('🐝 /spellingbee (/bee) can only be played inside group chats!');
-    }
-
     const chatId = String(ctx.chat.id);
     if (activeBeeGames.has(chatId)) {
-      return ctx.reply('⚠️ A Spelling Bee round is already active in this group! Use /endbee to stop it.');
+      return ctx.reply('⚠️ A Spelling Bee round is already active here! Use /spellingbeeend (/beeend) to stop it.');
     }
 
     const letters = generateLetterPool();
@@ -277,16 +273,17 @@ export function registerSpellingBeeFeature(bot) {
     game.messageId = sent.message_id;
   });
 
-  // /endbee (alias /endspellingbee)
-  beeComposer.command(['endbee', 'endspellingbee'], async (ctx) => {
+  // /spellingbeeend (alias /beeend)
+  beeComposer.command(['spellingbeeend', 'beeend'], async (ctx) => {
     const chatId = String(ctx.chat?.id || '');
     const game = activeBeeGames.get(chatId);
     if (!game) {
-      return ctx.reply('No active Spelling Bee round in this group.');
+      return ctx.reply('No active Spelling Bee round in this chat.');
     }
 
+    const isPrivate = ctx.chat?.type === 'private';
     const isStarter = ctx.from?.id === game.starterId;
-    if (!isStarter) {
+    if (!isPrivate && !isStarter) {
       const admin = await isGroupAdmin(ctx.api, chatId, ctx.from?.id);
       if (!admin) {
         return ctx.reply('Only the game starter or group admins can end the active round.');
@@ -296,8 +293,8 @@ export function registerSpellingBeeFeature(bot) {
     await finishGame(game, ctx.api, bot, true);
   });
 
-  // /beeleaderboard (alias /beelb)
-  beeComposer.command(['beeleaderboard', 'beelb'], async (ctx) => {
+  // /spellingbeeleaderboard (alias /beelb)
+  beeComposer.command(['spellingbeeleaderboard', 'beelb'], async (ctx) => {
     const chatId = ctx.chat?.id ? String(ctx.chat.id) : null;
     const isPrivate = ctx.chat?.type === 'private';
     const { text, keyboard } = await renderBeeLeaderboard(chatId, isPrivate ? 'global' : 'group');
@@ -309,21 +306,21 @@ export function registerSpellingBeeFeature(bot) {
     });
   });
 
-  // /beerules
-  beeComposer.command('beerules', async (ctx) => {
+  // /spellingbeerules (alias /beerules)
+  beeComposer.command(['spellingbeerules', 'beerules'], async (ctx) => {
     const text = [
       '<b>🐝 Spelling Bee Rules</b>',
       '─────────────────────────────',
       '• Each round gives <b>8 letters</b> (2–3 vowels guaranteed).',
       '• Send any <b>3–12 letter</b> English word using only those letters (letter repetition allowed!).',
-      `• Round ends automatically when <b>${TARGET_WORDS}</b> valid words are found (or via /endbee).`,
+      `• Round ends automatically when <b>${TARGET_WORDS}</b> valid words are found (or via /spellingbeeend).`,
       '',
       '<b>Scoring &amp; Bits (⌬):</b>',
       '• 3 letters: <b>1</b>  |  4 letters: <b>2</b>',
       '• 5 letters: <b>4</b>  |  6 letters: <b>7</b>',
       '• 7 letters: <b>12</b>  |  8–12 letters: <b>20</b>',
       '',
-      '<i>Start with /bee • Leaderboard: /beelb</i>',
+      '<i>Start with /spellingbee (/bee) • Leaderboard: /beelb</i>',
     ].join('\n');
     await ctx.reply(text, { parse_mode: 'HTML' });
   });
@@ -344,11 +341,8 @@ export function registerSpellingBeeFeature(bot) {
       .catch(() => {});
   });
 
-  // Plain-text guess listener (must run before AI chat handler)
+  // Plain-text guess listener (works in both DMs and groups; runs before AI chat handler)
   beeComposer.on('message:text', async (ctx, next) => {
-    if (ctx.chat?.type !== 'group' && ctx.chat?.type !== 'supergroup') {
-      return next();
-    }
     if (!ctx.from || ctx.from.is_bot) {
       return next();
     }

@@ -359,9 +359,9 @@ async function executeHelp(ctx) {
     '• /wordhuntend ── End active Word Hunt game',
     '• /wordhuntlb ── Word Hunt leaderboard',
     '• /spellingbee (/bee) ── Start Spelling Bee word builder',
-    '• /endbee ── End active Spelling Bee round',
-    '• /beeleaderboard (/beelb) ── Spelling Bee leaderboard',
-    '• /beerules ── Spelling Bee rules & scoring',
+    '• /spellingbeeend (/beeend) ── End active Spelling Bee round',
+    '• /spellingbeeleaderboard (/beelb) ── Spelling Bee leaderboard',
+    '• /spellingbeerules (/beerules) ── Spelling Bee rules & scoring',
     '• /keynes ── Keynesian average arena',
     '• /keyneslb ── Keynesian leaderboard',
     '• /quiz ── Start a quiz (pick topic & difficulty)',
@@ -1455,7 +1455,9 @@ async function registerCommandsWithRetry(retries = 3) {
         { command: 'wordhuntend', description: 'End the active Word Hunt game (Host/Admin/DM)' },
         { command: 'wordhuntlb', description: 'Show Word Hunt leaderboard' },
         { command: 'spellingbee', description: 'Start Spelling Bee word builder (/bee)' },
-        { command: 'beeleaderboard', description: 'Show Spelling Bee leaderboard (/beelb)' },
+        { command: 'spellingbeeend', description: 'End active Spelling Bee round (/beeend)' },
+        { command: 'spellingbeeleaderboard', description: 'Show Spelling Bee leaderboard (/beelb)' },
+        { command: 'spellingbeerules', description: 'Show Spelling Bee rules & scoring (/beerules)' },
         { command: 'clear', description: 'Wipe chat memory context (Admin)' },
       ];
 
