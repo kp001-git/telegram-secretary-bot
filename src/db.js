@@ -327,6 +327,22 @@ await db.execute(`
 `);
 
 await db.execute(`
+  CREATE TABLE IF NOT EXISTS spellingbee_stats (
+    chat_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    username TEXT,
+    first_name TEXT,
+    points INTEGER DEFAULT 0,
+    words_found INTEGER DEFAULT 0,
+    games_won INTEGER DEFAULT 0,
+    best_word TEXT,
+    best_word_len INTEGER DEFAULT 0,
+    updated_at TEXT,
+    PRIMARY KEY (chat_id, user_id)
+  );
+`);
+
+await db.execute(`
   CREATE TABLE IF NOT EXISTS cycle_profiles (
     user_id TEXT PRIMARY KEY,
     avg_cycle_length INTEGER DEFAULT 28,
@@ -2799,6 +2815,7 @@ const BACKUP_TABLES = [
   'kmk_votes',
   'broadcast_blacklist',
   'wordhunt_scores',
+  'spellingbee_stats',
   'cycle_profiles',
   'cycle_logs',
   'cycle_symptoms',
@@ -4068,6 +4085,109 @@ export async function resetWordHuntGroupScores(chatId) {
   } catch (err) {
     console.error(`[WordHunt DB] resetWordHuntGroupScores error:`, err.message);
     return false;
+  }
+}
+
+// ----------------- Spelling Bee DB Helpers -----------------
+
+export async function recordSpellingBeeWord({ chatId, userId, username = '', firstName = 'Player', points = 1, word = '' }) {
+  try {
+    const cleanWord = String(word || '').trim().toLowerCase();
+    const wordLen = cleanWord.length;
+    const now = new Date().toISOString();
+
+    await db.execute({
+      sql: `
+        INSERT INTO spellingbee_stats (chat_id, user_id, username, first_name, points, words_found, games_won, best_word, best_word_len, updated_at)
+        VALUES (?, ?, ?, ?, ?, 1, 0, ?, ?, ?)
+        ON CONFLICT(chat_id, user_id) DO UPDATE SET
+          username = COALESCE(NULLIF(excluded.username, ''), spellingbee_stats.username),
+          first_name = COALESCE(NULLIF(excluded.first_name, ''), spellingbee_stats.first_name),
+          points = spellingbee_stats.points + excluded.points,
+          words_found = spellingbee_stats.words_found + 1,
+          best_word = CASE WHEN excluded.best_word_len > COALESCE(spellingbee_stats.best_word_len, 0) THEN excluded.best_word ELSE spellingbee_stats.best_word END,
+          best_word_len = CASE WHEN excluded.best_word_len > COALESCE(spellingbee_stats.best_word_len, 0) THEN excluded.best_word_len ELSE spellingbee_stats.best_word_len END,
+          updated_at = excluded.updated_at
+      `,
+      args: [
+        String(chatId),
+        String(userId),
+        username || null,
+        firstName || 'Player',
+        Number(points) || 0,
+        cleanWord || null,
+        wordLen,
+        now,
+      ],
+    });
+  } catch (err) {
+    console.error('[SpellingBee DB] recordSpellingBeeWord error:', err.message);
+  }
+}
+
+export async function recordSpellingBeeWin({ chatId, userId, username = '', firstName = 'Player' }) {
+  try {
+    const now = new Date().toISOString();
+    await db.execute({
+      sql: `
+        INSERT INTO spellingbee_stats (chat_id, user_id, username, first_name, points, words_found, games_won, best_word, best_word_len, updated_at)
+        VALUES (?, ?, ?, ?, 0, 0, 1, NULL, 0, ?)
+        ON CONFLICT(chat_id, user_id) DO UPDATE SET
+          username = COALESCE(NULLIF(excluded.username, ''), spellingbee_stats.username),
+          first_name = COALESCE(NULLIF(excluded.first_name, ''), spellingbee_stats.first_name),
+          games_won = spellingbee_stats.games_won + 1,
+          updated_at = excluded.updated_at
+      `,
+      args: [String(chatId), String(userId), username || null, firstName || 'Player', now],
+    });
+  } catch (err) {
+    console.error('[SpellingBee DB] recordSpellingBeeWin error:', err.message);
+  }
+}
+
+export async function getSpellingBeeLeaderboard(chatId = null, limit = 10) {
+  try {
+    if (chatId) {
+      const res = await db.execute({
+        sql: `
+          SELECT user_id, username, first_name, points, words_found, games_won, best_word, best_word_len
+          FROM spellingbee_stats
+          WHERE chat_id = ?
+          ORDER BY points DESC, words_found DESC
+          LIMIT ?
+        `,
+        args: [String(chatId), Number(limit) || 10],
+      });
+      return res.rows || [];
+    }
+
+    const res = await db.execute({
+      sql: `
+        SELECT
+          user_id,
+          MAX(username) AS username,
+          MAX(first_name) AS first_name,
+          SUM(points) AS points,
+          SUM(words_found) AS words_found,
+          SUM(games_won) AS games_won,
+          MAX(best_word_len) AS best_word_len,
+          (
+            SELECT s2.best_word FROM spellingbee_stats s2
+            WHERE s2.user_id = spellingbee_stats.user_id
+            ORDER BY s2.best_word_len DESC
+            LIMIT 1
+          ) AS best_word
+        FROM spellingbee_stats
+        GROUP BY user_id
+        ORDER BY points DESC, words_found DESC
+        LIMIT ?
+      `,
+      args: [Number(limit) || 10],
+    });
+    return res.rows || [];
+  } catch (err) {
+    console.error('[SpellingBee DB] getSpellingBeeLeaderboard error:', err.message);
+    return [];
   }
 }
 

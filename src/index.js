@@ -49,6 +49,7 @@ import { registerKmkFeature } from './games/kmk.js';
 import { registerSmashOrPassFeature } from './games/smashOrPass.js';
 import { registerBroadcastFeature } from './admin/broadcast.js';
 import { registerWordHuntFeature } from './games/wordhunt.js';
+import { registerSpellingBeeFeature } from './games/spellingBee.js';
 import {
   imposterComposer,
   handleImposterJoin,
@@ -357,6 +358,10 @@ async function executeHelp(ctx) {
     '• /wordhuntthemes ── Browse Word Hunt themes',
     '• /wordhuntend ── End active Word Hunt game',
     '• /wordhuntlb ── Word Hunt leaderboard',
+    '• /spellingbee (/bee) ── Start Spelling Bee word builder',
+    '• /endbee ── End active Spelling Bee round',
+    '• /beeleaderboard (/beelb) ── Spelling Bee leaderboard',
+    '• /beerules ── Spelling Bee rules & scoring',
     '• /keynes ── Keynesian average arena',
     '• /keyneslb ── Keynesian leaderboard',
     '• /quiz ── Start a quiz (pick topic & difficulty)',
@@ -900,6 +905,7 @@ registerMoodTracker(bot);
 registerKmkFeature(bot);
 registerSmashOrPassFeature(bot);
 registerWordHuntFeature(bot);
+registerSpellingBeeFeature(bot);
 
 // Inline Query & ChosenInlineResult Handlers for UNO
 bot.on('inline_query', handleUnoInlineQuery);
@@ -1448,6 +1454,8 @@ async function registerCommandsWithRetry(retries = 3) {
         { command: 'wordhunthint', description: 'Reveal hints for unfound words' },
         { command: 'wordhuntend', description: 'End the active Word Hunt game (Host/Admin/DM)' },
         { command: 'wordhuntlb', description: 'Show Word Hunt leaderboard' },
+        { command: 'spellingbee', description: 'Start Spelling Bee word builder (/bee)' },
+        { command: 'beeleaderboard', description: 'Show Spelling Bee leaderboard (/beelb)' },
         { command: 'clear', description: 'Wipe chat memory context (Admin)' },
       ];
 
