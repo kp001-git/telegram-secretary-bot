@@ -1,5 +1,6 @@
 import { Composer, InlineKeyboard, InputFile } from 'grammy';
 import { WORDHUNT_THEMES, THEME_KEYS, resolveTheme } from './data/wordhuntThemes.js';
+import { SPELLING_BEE_WORDS } from './data/spellingBeeWords.js';
 import { renderWordHuntGridPng } from '../utils/wordhuntImage.js';
 import {
   recordWordHuntResults,
@@ -15,9 +16,83 @@ const wordhuntComposer = new Composer();
 // Active Word Hunt sessions: string(chatId) -> session
 const activeWordHuntGames = new Map();
 
-// Anti-repeat word history: `${chatId}:${themeKey}` -> string[] (last ~24 words)
-const recentWordsByChatTheme = new Map();
-const MAX_RECENT_WORDS = 24;
+// Per-chat full-pool exhaustion trackers (mirrors smashOrPass.js recentPoolPicks)
+// `${chatId}:${themeKey}` -> { seen: Set<string>, lastRound: Set<string> }
+const recentPoolPicks = new Map();
+// `${chatId}` -> { seen: Set<string>, last: string | null }
+const recentThemesByChat = new Map();
+
+// Massive local 4–7 letter uppercase pool for /wordhunt random / mixed rounds
+const MIXED_DICT_POOL = SPELLING_BEE_WORDS
+  .filter((w) => w.length >= 4 && w.length <= 7 && /^[a-z]+$/.test(w))
+  .map((w) => w.toUpperCase());
+
+function fisherYatesShuffle(arr) {
+  const out = [...arr];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+function pickNextThemeForChat(chatId) {
+  let state = recentThemesByChat.get(chatId);
+  if (!state) {
+    state = { seen: new Set(), last: null };
+    recentThemesByChat.set(chatId, state);
+  }
+  let candidates = THEME_KEYS.filter((k) => !state.seen.has(k));
+  if (candidates.length === 0) {
+    state.seen.clear();
+    candidates = THEME_KEYS.length > 1 && state.last
+      ? THEME_KEYS.filter((k) => k !== state.last)
+      : [...THEME_KEYS];
+  }
+  const pickedKey = fisherYatesShuffle(candidates)[0];
+  state.seen.add(pickedKey);
+  state.last = pickedKey;
+  return { key: pickedKey, ...WORDHUNT_THEMES[pickedKey] };
+}
+
+function getCandidateWordsForRound(chatId, themeKey, fullPool, minNeeded = 12) {
+  const dedupPool = Array.from(
+    new Set(
+      fullPool
+        .map((w) => String(w || '').trim().toUpperCase())
+        .filter((w) => w.length >= 4 && w.length <= 8 && /^[A-Z]+$/.test(w))
+    )
+  );
+  const stateKey = `${chatId}:${themeKey}`;
+  let state = recentPoolPicks.get(stateKey);
+  if (!state) {
+    state = { seen: new Set(), lastRound: new Set() };
+    recentPoolPicks.set(stateKey, state);
+  }
+
+  let unseen = dedupPool.filter((w) => !state.seen.has(w));
+  if (unseen.length < minNeeded) {
+    // Cycle exhausted: reset seen history, but still exclude the immediately preceding round
+    state.seen.clear();
+    const freshExcludingLast = dedupPool.filter((w) => !state.lastRound.has(w));
+    unseen = freshExcludingLast.length >= minNeeded ? freshExcludingLast : dedupPool;
+  }
+
+  // For huge dictionary pools (MIXED_DICT_POOL), pre-sample a manageable shuffled slice
+  return unseen.length > 250 ? fisherYatesShuffle(unseen).slice(0, 250) : fisherYatesShuffle(unseen);
+}
+
+function recordUsedRoundWords(chatId, themeKey, usedWords) {
+  const stateKey = `${chatId}:${themeKey}`;
+  let state = recentPoolPicks.get(stateKey);
+  if (!state) {
+    state = { seen: new Set(), lastRound: new Set() };
+    recentPoolPicks.set(stateKey, state);
+  }
+  const upper = usedWords.map((w) => String(w || '').toUpperCase());
+  for (const w of upper) state.seen.add(w);
+  state.lastRound = new Set(upper);
+}
 
 const GRID_SIZE = 10;
 const ROUND_DURATION_SEC = 400;
@@ -81,12 +156,8 @@ function generateWordHuntBoard(wordPool, hardMode = false) {
   const grid = Array.from({ length: GRID_SIZE }, () => Array(GRID_SIZE).fill(null));
   const dirs = hardMode ? HARD_DIRS : EASY_DIRS;
 
-  // Shuffle word pool
-  const shuffled = [...wordPool].filter((w) => w.length >= 4 && w.length <= 8);
-  for (let i = shuffled.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-  }
+  // Fisher-Yates shuffle word pool & directions
+  const shuffled = fisherYatesShuffle(wordPool.filter((w) => w.length >= 4 && w.length <= 8));
 
   const targetCount = 12; // 10-15 range
   const placedWords = [];
@@ -96,8 +167,9 @@ function generateWordHuntBoard(wordPool, hardMode = false) {
     const word = rawWord.toUpperCase();
     let placed = false;
 
+    const shuffledDirs = fisherYatesShuffle(dirs);
     for (let attempt = 0; attempt < 60 && !placed; attempt++) {
-      const [dr, dc] = dirs[Math.floor(Math.random() * dirs.length)];
+      const [dr, dc] = shuffledDirs[attempt % shuffledDirs.length];
       const r0 = Math.floor(Math.random() * GRID_SIZE);
       const c0 = Math.floor(Math.random() * GRID_SIZE);
 
@@ -248,30 +320,32 @@ async function startWordHuntRound(ctx, bot, themeInput, hardMode = false) {
     return ctx.reply('A Word Hunt game is already active in this chat! Use /wordhuntend to stop it first.');
   }
 
-  const theme = resolveTheme(themeInput);
+  let theme;
+  const normInput = String(themeInput || '').trim().toLowerCase();
+  if (!normInput) {
+    // Rotate through themes per chat without back-to-back repeats
+    theme = pickNextThemeForChat(chatId);
+  } else if (normInput === 'mixed' || normInput === 'random' || normInput === 'dict') {
+    theme = { key: 'mixed', label: 'Mixed Dictionary', words: MIXED_DICT_POOL };
+  } else {
+    theme = resolveTheme(themeInput);
+  }
+
   if (!theme) {
-    return ctx.reply('Unknown theme. Use /wordhuntthemes to browse available themes.');
+    return ctx.reply('Unknown theme. Use /wordhuntthemes to browse available themes (or try <code>/wordhunt mixed</code>).', {
+      parse_mode: 'HTML',
+    });
   }
 
-  // Anti-repeat word selection per chat + theme
-  const cacheKey = `${chatId}:${theme.key}`;
-  const recentList = recentWordsByChatTheme.get(cacheKey) || [];
-  const recentSet = new Set(recentList);
-  let candidateWords = theme.words.filter((w) => !recentSet.has(w.toUpperCase()));
-
-  if (candidateWords.length < 12) {
-    recentWordsByChatTheme.delete(cacheKey);
-    candidateWords = theme.words;
-  }
+  // Per-chat exhaustion anti-repeat selection
+  const candidateWords = getCandidateWordsForRound(chatId, theme.key, theme.words, 12);
 
   const { grid, words } = generateWordHuntBoard(candidateWords, hardMode);
   if (words.length < 4) {
     return ctx.reply('Could not generate a grid right now. Please try again.');
   }
 
-  const prevRecent = recentWordsByChatTheme.get(cacheKey) || [];
-  const updatedRecent = [...prevRecent, ...words.map((w) => w.word)].slice(-MAX_RECENT_WORDS);
-  recentWordsByChatTheme.set(cacheKey, updatedRecent);
+  recordUsedRoundWords(chatId, theme.key, words.map((w) => w.word));
 
   const endsAt = Date.now() + ROUND_DURATION_SEC * 1000;
   const session = {
