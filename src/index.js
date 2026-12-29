@@ -46,6 +46,7 @@ import {
 } from './features/cycleTracker.js';
 import { registerMoodTracker } from './features/moodTracker.js';
 import { registerKmkFeature } from './games/kmk.js';
+import { registerSmashOrPassFeature } from './games/smashOrPass.js';
 import { registerBroadcastFeature } from './admin/broadcast.js';
 import { registerWordHuntFeature } from './games/wordhunt.js';
 import {
@@ -367,6 +368,7 @@ async function executeHelp(ctx) {
     '• /roulette ── 1v1 Russian Roulette Bits duel',
     '• /kmk ── Kiss, Marry or Kill poll',
     '• /kmklb ── Kiss, Marry or Kill leaderboard',
+    '• /smashorpass (or /sop) ── Smash or Pass poll',
     '• /couple ── Reveal or roll today\'s Couple of the Day (resets at midnight)',
     '• /shipping ── Ship two random available members anytime',
     '• /last ── Last chosen couples',
@@ -896,6 +898,7 @@ bot.use(dailyPollComposer);
 registerCycleTracker(bot);
 registerMoodTracker(bot);
 registerKmkFeature(bot);
+registerSmashOrPassFeature(bot);
 registerWordHuntFeature(bot);
 
 // Inline Query & ChosenInlineResult Handlers for UNO
@@ -1427,6 +1430,7 @@ async function registerCommandsWithRetry(retries = 3) {
         { command: 'quizend', description: 'End the active quiz/Blitz round' },
         { command: 'quizlb', description: 'View Quiz leaderboard (Group / Global)' },
         { command: 'quizstats', description: 'View your personal Quiz stats' },
+        { command: 'smashorpass', description: 'Play Smash or Pass (/sop)' },
         { command: 'roulette', description: '1v1 Russian Roulette Bits duel' },
         { command: 'couple', description: "Reveal or roll today's Couple of the Day" },
         { command: 'shipping', description: 'Ship two random available members anytime' },
