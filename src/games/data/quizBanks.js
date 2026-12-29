@@ -394,8 +394,8 @@ export const ACCOUNTING_BANK = [
   },
 ];
 
-export const LITERATURE_BANK = [
-  // --- Emotional Conscience: Nuance, Moral States & Tone (14 questions) ---
+export const PSYCHOLOGY_BANK = [
+  // --- Easy (9) ---
   {
     difficulty: 'easy',
     question: 'What is the key difference between “empathy” and “sympathy”?',
@@ -442,6 +442,41 @@ export const LITERATURE_BANK = [
     explanation: 'Ambivalence is holding two conflicting feelings or pulls at the exact same time.',
   },
   {
+    difficulty: 'easy',
+    question: 'After a stressful argument at work, someone snaps at a family member at home instead. Which defense mechanism is this?',
+    options: ['Displacement', 'Sublimation', 'Altruism', 'Acceptance'],
+    correctIndex: 0,
+    explanation: 'Displacement redirects pent-up emotion toward a safer target than the real source.',
+  },
+  {
+    difficulty: 'easy',
+    question: 'What is “confirmation bias”?',
+    options: [
+      'Favoring information that supports what you already believe',
+      'Double-checking every fact with two sources',
+      'Changing your mind whenever someone disagrees',
+      'Forgetting details that happened years ago',
+    ],
+    correctIndex: 0,
+    explanation: 'Our minds naturally seek proof that we’re right and brush past evidence that challenges us.',
+  },
+  {
+    difficulty: 'easy',
+    question: 'Which feeling is defined by longing fondly for a past time or place that can’t be relived?',
+    options: ['Nostalgia', 'Envy', 'Spite', 'Relief'],
+    correctIndex: 0,
+    explanation: 'Nostalgia blends warmth with a faint ache for something already gone.',
+  },
+  {
+    difficulty: 'easy',
+    question: 'When people in a crowd assume “someone else will help,” leaving a person unassisted, what is that called?',
+    options: ['Bystander effect', 'Halo effect', 'Placebo effect', 'Dunning-Kruger effect'],
+    correctIndex: 0,
+    explanation: 'Responsibility feels diluted when many people witness an emergency at once.',
+  },
+
+  // --- Medium (9) ---
+  {
     difficulty: 'medium',
     question: 'What word captures secret pleasure taken in someone else’s misfortune?',
     options: ['Schadenfreude', 'Compunction', 'Melancholy', 'Forbearance'],
@@ -487,6 +522,51 @@ export const LITERATURE_BANK = [
     explanation: 'Embarrassment dislikes being caught; penitence wants to repair what was broken.',
   },
   {
+    difficulty: 'medium',
+    question: 'Accusing someone else of being selfish because you feel guilty about your own selfishness is an example of:',
+    options: ['Projection', 'Rationalization', 'Grounding', 'Dissociation'],
+    correctIndex: 0,
+    explanation: 'Projection assigns our own unacknowledged traits or impulses onto another person.',
+  },
+  {
+    difficulty: 'medium',
+    question: 'What does “emotional labor” describe?',
+    options: [
+      'Managing your own feelings to keep others comfortable or calm',
+      'Studying psychology for an exam',
+      'Exercising to boost your mood',
+      'Crying openly after bad news',
+    ],
+    correctIndex: 0,
+    explanation: 'It’s the invisible effort of regulating tone, patience, and warmth for the sake of others.',
+  },
+  {
+    difficulty: 'medium',
+    question: 'In psychology, what is the “fundamental attribution error”?',
+    options: [
+      'Blaming others’ mistakes on their character, but yours on circumstances',
+      'Assuming everyone thinks identically to you',
+      'Remembering the first item on a list best',
+      'Forgetting why you entered a room',
+    ],
+    correctIndex: 0,
+    explanation: 'We grant ourselves context (“I was tired”) while judging strangers harshly (“they’re rude”).',
+  },
+  {
+    difficulty: 'medium',
+    question: 'What is “sunk cost fallacy” in everyday emotional choices?',
+    options: [
+      'Staying in a harmful situation just because you already invested time in it',
+      'Avoiding risk because you fear failure',
+      'Spending money quickly after getting paid',
+      'Valuing new friends more than old ones',
+    ],
+    correctIndex: 0,
+    explanation: 'Past investment can’t be recovered, yet it often traps people in choices that no longer serve them.',
+  },
+
+  // --- Hard (9) ---
+  {
     difficulty: 'hard',
     question: 'In literature, what does “moral ambiguity” ask of the reader?',
     options: [
@@ -524,8 +604,60 @@ export const LITERATURE_BANK = [
     correctIndex: 0,
     explanation: 'Survivor’s guilt shows how deeply a conscience can ache even without having caused the harm.',
   },
+  {
+    difficulty: 'hard',
+    question: 'What is “moral licensing”?',
+    options: [
+      'Doing something good and unconsciously feeling excused to act selfishly later',
+      'Asking a mentor for ethical advice',
+      'Enforcing rules strictly on yourself and others',
+      'Feeling guilty even after doing nothing wrong',
+    ],
+    correctIndex: 0,
+    explanation: 'Good deeds can subtly inflate self-image and lower our guard against small ethical slips.',
+  },
+  {
+    difficulty: 'hard',
+    question: 'Which psychological term describes channeling painful impulses into constructive art, writing, or service?',
+    options: ['Sublimation', 'Repression', 'Regression', 'Rumination'],
+    correctIndex: 0,
+    explanation: 'Sublimation transforms raw emotional energy into something meaningful and creative.',
+  },
+  {
+    difficulty: 'hard',
+    question: 'What distinguishes “rumination” from healthy “reflection”?',
+    options: [
+      'Rumination loops on distress without moving toward insight',
+      'Reflection ignores past mistakes completely',
+      'Rumination only lasts a few seconds',
+      'Reflection always requires talking aloud',
+    ],
+    correctIndex: 0,
+    explanation: 'Reflection seeks understanding and closure; rumination replays the same wound in circles.',
+  },
+  {
+    difficulty: 'hard',
+    question: 'What is “anagnorisis” in emotional storytelling?',
+    options: [
+      'A sudden moment of piercing self-discovery or truth',
+      'A gradual loss of memory over time',
+      'Refusing to forgive an enemy',
+      'Pretending nothing is wrong to keep peace',
+    ],
+    correctIndex: 0,
+    explanation: 'From Greek tragedy, it’s the instant the veil drops and a character sees reality clearly.',
+  },
+  {
+    difficulty: 'hard',
+    question: 'Which term names the quiet exhaustion of caring deeply for others’ suffering over a long period?',
+    options: ['Compassion fatigue', 'Imposter syndrome', 'Cognitive bias', 'Euphoric recall'],
+    correctIndex: 0,
+    explanation: 'Sustained empathy without rest can gradually numb a person’s emotional reserves.',
+  },
+];
 
-  // --- Literary Verbs: In-Context & Emotional Weight (14 questions) ---
+export const WRITING_BANK = [
+  // --- Easy (11) ---
   {
     difficulty: 'easy',
     question: '“She sat by the rain-streaked window to ___ over the letter she never sent.”',
@@ -562,6 +694,55 @@ export const LITERATURE_BANK = [
     explanation: 'To savor is to hold onto something good slowly and gratefully before it fades.',
   },
   {
+    difficulty: 'easy',
+    question: 'Giving human qualities to non-human things—like “the wind whispered secrets”—is called:',
+    options: ['Personification', 'Alliteration', 'Onomatopoeia', 'Hyperbole'],
+    correctIndex: 0,
+    explanation: 'Personification breathes emotion and agency into landscapes, objects, or weather.',
+  },
+  {
+    difficulty: 'easy',
+    question: '“Silently, the silver sea slept under starlight” mainly uses which poetic device?',
+    options: ['Alliteration', 'Irony', 'Symbolism', 'Oxymoron'],
+    correctIndex: 0,
+    explanation: 'Alliteration repeats initial consonant sounds to create musical flow or mood.',
+  },
+  {
+    difficulty: 'easy',
+    question: 'A phrase combining two opposite words, like “deafening silence” or “bittersweet,” is an:',
+    options: ['Oxymoron', 'Euphemism', 'Analogy', 'Idiom'],
+    correctIndex: 0,
+    explanation: 'An oxymoron forces contradictions side by side to spark sharp emotional meaning.',
+  },
+  {
+    difficulty: 'easy',
+    question: 'What does “show, don’t tell” advise writers to do?',
+    options: [
+      'Reveal emotions through actions, details, and dialogue instead of naming them',
+      'Use as many adjectives as possible in every sentence',
+      'Avoid using dialogue in fiction',
+      'Explain every character’s backstory in Chapter 1',
+    ],
+    correctIndex: 0,
+    explanation: 'Clenched fists and short replies feel more vivid than simply writing “he was angry.”',
+  },
+  {
+    difficulty: 'easy',
+    question: 'Dropping subtle clues early in a story that hint at a later twist is known as:',
+    options: ['Foreshadowing', 'Parody', 'Allusion', 'Cliché'],
+    correctIndex: 0,
+    explanation: 'Foreshadowing prepares readers subconsciously so a reveal feels earned, not random.',
+  },
+  {
+    difficulty: 'easy',
+    question: '“The scent of wet cedar, cold iron, and charred toast” is an example of:',
+    options: ['Sensory imagery', 'Satire', 'Allegory', 'Rhetorical question'],
+    correctIndex: 0,
+    explanation: 'Sensory imagery grounds a scene by engaging sight, sound, smell, taste, or touch.',
+  },
+
+  // --- Medium (11) ---
+  {
     difficulty: 'medium',
     question: '“When he promised he had changed, she could only ___ and look away.”',
     options: ['scoff', 'console', 'linger', 'cherish'],
@@ -597,6 +778,60 @@ export const LITERATURE_BANK = [
     explanation: 'Linger means to stay behind softly, reluctant to leave or fade away.',
   },
   {
+    difficulty: 'medium',
+    question: 'Placing a joyful wedding scene directly beside a quiet funeral scene to heighten contrast is:',
+    options: ['Juxtaposition', 'Alliteration', 'Euphemism', 'Metonymy'],
+    correctIndex: 0,
+    explanation: 'Juxtaposition sets contrasting images side by side so each sharpens the other.',
+  },
+  {
+    difficulty: 'medium',
+    question: 'When the audience knows a character is walking into a trap, but the character doesn’t, that is:',
+    options: ['Dramatic irony', 'Verbal irony', 'Litotes', 'Hyperbole'],
+    correctIndex: 0,
+    explanation: 'Dramatic irony builds tension through the gap between what readers and characters know.',
+  },
+  {
+    difficulty: 'medium',
+    question: 'What is the difference between “tone” and “mood” in writing?',
+    options: [
+      'Tone is the writer’s attitude; mood is the feeling evoked in the reader',
+      'Mood applies only to poetry; tone only to essays',
+      'Tone refers to plot twists; mood refers to setting',
+      'They are exact synonyms in craft guides',
+    ],
+    correctIndex: 0,
+    explanation: 'A dry, sarcastic tone can still create an uneasy or tragic mood for the reader.',
+  },
+  {
+    difficulty: 'medium',
+    question: 'When a recurring image—like locked doors or cracked clocks—reinforces a story’s theme, it’s a:',
+    options: ['Motif', 'Tangent', 'Prologue', 'Simile'],
+    correctIndex: 0,
+    explanation: 'A motif repeats meaningfully across a text to weave its emotional core together.',
+  },
+  {
+    difficulty: 'medium',
+    question: 'What is “subtext” in dialogue?',
+    options: [
+      'The unspoken meaning beneath what characters actually say aloud',
+      'A footnote explaining historical dates',
+      'The title printed beneath a chapter number',
+      'A character’s exact inner monologue in italics',
+    ],
+    correctIndex: 0,
+    explanation: 'When someone says “I’m fine” while scrubbing the counter furiously, the subtext does the work.',
+  },
+  {
+    difficulty: 'medium',
+    question: 'Varying sentence lengths—short punches during danger, longer waves during reflection—controls:',
+    options: ['Pacing', 'Point of view', 'Etymology', 'Allusion'],
+    correctIndex: 0,
+    explanation: 'Short sentences accelerate pulse and urgency; longer clauses invite lingering calm.',
+  },
+
+  // --- Hard (11) ---
+  {
     difficulty: 'hard',
     question: '“One day, he feared, she would ___ the quiet compromises she had made just to keep the peace.”',
     options: ['rue', 'applaud', 'mimic', 'forage'],
@@ -623,5 +858,69 @@ export const LITERATURE_BANK = [
     options: ['admonish', 'idolize', 'placate', 'soothe'],
     correctIndex: 0,
     explanation: 'Admonish is a firm, principled warning—correcting someone without losing composure.',
+  },
+  {
+    difficulty: 'hard',
+    question: 'Saying “all hands on deck” or “a new set of wheels” uses which figure of speech?',
+    options: ['Synecdoche', 'Chiasmus', 'Anaphora', 'Pathetic fallacy'],
+    correctIndex: 0,
+    explanation: 'Synecdoche lets a concrete part stand in for the whole (hands for sailors, wheels for a car).',
+  },
+  {
+    difficulty: 'hard',
+    question: 'What defines an “unreliable narrator”?',
+    options: [
+      'A storyteller whose bias, memory, or deception clouds how honestly they recount events',
+      'A third-person narrator who knows every character’s secret',
+      'An author who writes without an outline',
+      'A narrator who switches tenses by mistake',
+    ],
+    correctIndex: 0,
+    explanation: 'Unreliable narrators force readers to read between the lines and question what really happened.',
+  },
+  {
+    difficulty: 'hard',
+    question: 'What is “cadence” in prose and poetry?',
+    options: [
+      'The natural rhythm and rise-and-fall flow of spoken sentences',
+      'The exact number of chapters in a novel',
+      'A surprise ending in the final paragraph',
+      'Replacing harsh words with gentler ones',
+    ],
+    correctIndex: 0,
+    explanation: 'Strong cadence makes a sentence feel effortless and musical when read aloud.',
+  },
+  {
+    difficulty: 'hard',
+    question: 'Which narrative style mirrors a character’s continuous, unfiltered flow of thoughts and associations?',
+    options: ['Stream of consciousness', 'Epistolary form', 'Frame narrative', 'Flash fiction'],
+    correctIndex: 0,
+    explanation: 'Stream of consciousness captures thought as it leaps, drifts, and loops in real time.',
+  },
+  {
+    difficulty: 'hard',
+    question: 'Attributing human emotions to weather or nature to reflect a character’s mood (e.g., “weeping skies”) is:',
+    options: ['Pathetic fallacy', 'Litotes', 'Anachronism', 'Zeugma'],
+    correctIndex: 0,
+    explanation: 'A specialized form of personification where nature mirrors the emotional weather inside a scene.',
+  },
+  {
+    difficulty: 'hard',
+    question: 'What distinguishes “symbolism” from a literal prop in a story?',
+    options: [
+      'A symbol carries layered meaning beyond its physical role in the plot',
+      'A symbol must be explained directly by the narrator',
+      'A literal prop can never appear more than once',
+      'Symbols only appear in fantasy novels',
+    ],
+    correctIndex: 0,
+    explanation: 'A key isn’t just metal if it also represents trust, freedom, or a memory kept locked away.',
+  },
+  {
+    difficulty: 'hard',
+    question: 'Repeating the opening words of successive lines for emotional weight (“We ran… We hid… We waited…”) is:',
+    options: ['Anaphora', 'Paradox', 'Malapropism', 'Polysyndeton'],
+    correctIndex: 0,
+    explanation: 'Anaphora creates a hypnotic drumbeat that intensifies longing, grief, or resolve.',
   },
 ];

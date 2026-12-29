@@ -18,7 +18,8 @@ import {
   MICROBIOLOGY_BANK,
   IMMUNOLOGY_BANK,
   ACCOUNTING_BANK,
-  LITERATURE_BANK,
+  PSYCHOLOGY_BANK,
+  WRITING_BANK,
 } from './data/quizBanks.js';
 
 export const quizComposer = new Composer();
@@ -40,7 +41,8 @@ export const QUIZ_CATEGORIES = {
   accounting:   { label: 'Accounting', emoji: '📊' },
   microbiology: { label: 'Microbiology', emoji: '🦠' },
   immunology:   { label: 'Immunology', emoji: '🛡️' },
-  literature:   { label: 'Literature', emoji: '🪶' },
+  psychology:   { label: 'Psychology & Emotion', emoji: '🧠' },
+  writing:      { label: 'Writing', emoji: '🪶' },
   mixed:        { label: 'Mixed', emoji: '🎲' },
 };
 
@@ -280,10 +282,16 @@ async function fetchQuestionsForCategory(categoryKey, chatId, count = 3, difficu
     return filterAndRememberQuestions(chatId, 'nature', NATURE_BANK, count);
   }
 
-  if (categoryKey === 'literature') {
-    const byDiff = LITERATURE_BANK.filter((q) => q.difficulty === difficulty);
-    const pool = byDiff.length >= count ? byDiff : LITERATURE_BANK;
-    return filterAndRememberQuestions(chatId, 'literature', pool, count);
+  if (categoryKey === 'psychology') {
+    const byDiff = PSYCHOLOGY_BANK.filter((q) => q.difficulty === difficulty);
+    const pool = byDiff.length >= count ? byDiff : PSYCHOLOGY_BANK;
+    return filterAndRememberQuestions(chatId, 'psychology', pool, count);
+  }
+
+  if (categoryKey === 'writing') {
+    const byDiff = WRITING_BANK.filter((q) => q.difficulty === difficulty);
+    const pool = byDiff.length >= count ? byDiff : WRITING_BANK;
+    return filterAndRememberQuestions(chatId, 'writing', pool, count);
   }
 
   if (categoryKey === 'accounting') {
@@ -331,7 +339,8 @@ async function fetchQuestionsForCategory(categoryKey, chatId, count = 3, difficu
       ...MICROBIOLOGY_BANK.slice(0, 4),
       ...IMMUNOLOGY_BANK.slice(0, 4),
       ...ACCOUNTING_BANK.slice(0, 4),
-      ...LITERATURE_BANK.slice(0, 6),
+      ...PSYCHOLOGY_BANK.slice(0, 5),
+      ...WRITING_BANK.slice(0, 5),
     ];
     const apiQs = await fetchOpenTdbQuestions(9, Math.min(count, 6), difficulty);
     return filterAndRememberQuestions(chatId, 'mixed', [...apiQs, ...pool], count);
