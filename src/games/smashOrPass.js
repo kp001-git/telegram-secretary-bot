@@ -4,12 +4,17 @@ import { getRandomGroupMember } from '../db.js';
 const sopComposer = new Composer();
 
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const FAILURE_BACKOFF_MS = 5 * 60 * 1000; // 5 minutes
 const GROUP_COOLDOWN_SIZE = 5;
 const REQUEST_TIMEOUT_MS = 8000;
 
-const animeCache = { items: [], fetchedAt: 0, loading: null };
-const actorCache = { items: [], fetchedAt: 0, loading: null };
+const animeCache = { items: [], fetchedAt: 0, lastFailedAt: 0, loading: null };
+const actorCache = { items: [], fetchedAt: 0, lastFailedAt: 0, loading: null };
 const recentGroupTargets = new Map(); // chatId -> string[] (last 5 user IDs)
+
+function formatErr(err) {
+  return err?.cause?.message || err?.cause?.code || err?.message || String(err);
+}
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -20,11 +25,11 @@ function pickRandom(arr) {
   return arr[Math.floor(Math.random() * arr.length)];
 }
 
-async function fetchJsonWithTimeout(url, timeoutMs = REQUEST_TIMEOUT_MS) {
+async function fetchJsonWithTimeout(url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { signal: controller.signal });
+    const res = await fetch(url, { ...options, signal: controller.signal });
     clearTimeout(timer);
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
@@ -36,10 +41,74 @@ async function fetchJsonWithTimeout(url, timeoutMs = REQUEST_TIMEOUT_MS) {
   }
 }
 
+async function fetchAniListCharacters(seen, collected) {
+  const query = `
+    query ($page: Int, $perPage: Int) {
+      Page(page: $page, perPage: $perPage) {
+        characters(sort: FAVOURITES_DESC) {
+          name { full }
+          image { large }
+        }
+      }
+    }
+  `;
+
+  for (let page = 1; page <= 3; page++) {
+    try {
+      const data = await fetchJsonWithTimeout('https://graphql.anilist.co', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({ query, variables: { page, perPage: 50 } }),
+      });
+      const list = Array.isArray(data?.data?.Page?.characters)
+        ? data.data.Page.characters
+        : [];
+      for (const ch of list) {
+        const name = String(ch?.name?.full || '').trim();
+        const imageUrl = String(ch?.image?.large || '').trim();
+        const key = name.toLowerCase();
+        if (!name || !imageUrl || seen.has(key)) continue;
+        seen.add(key);
+        collected.push({ name, imageUrl });
+      }
+    } catch (err) {
+      console.warn(`[sop] AniList page ${page} fetch failed:`, formatErr(err));
+    }
+  }
+}
+
+async function fetchJikanCharacters(seen, collected) {
+  for (let page = 1; page <= 5; page++) {
+    try {
+      const data = await fetchJsonWithTimeout(
+        `https://api.jikan.moe/v4/top/characters?page=${page}&limit=25`
+      );
+      const list = Array.isArray(data?.data) ? data.data : [];
+      for (const ch of list) {
+        const name = String(ch?.name || '').trim();
+        const imageUrl = ch?.images?.jpg?.image_url || ch?.images?.webp?.image_url || '';
+        const key = name.toLowerCase();
+        if (!name || !imageUrl || seen.has(key)) continue;
+        seen.add(key);
+        collected.push({ name, imageUrl });
+      }
+    } catch (err) {
+      console.warn(`[sop] Jikan page ${page} fetch failed:`, formatErr(err));
+    }
+    if (page < 5) await sleep(450);
+  }
+}
+
 async function loadAnimePool(force = false) {
   const now = Date.now();
   if (!force && animeCache.items.length > 0 && now - animeCache.fetchedAt < CACHE_TTL_MS) {
     return animeCache.items;
+  }
+  if (!force && animeCache.items.length === 0 && now - animeCache.lastFailedAt < FAILURE_BACKOFF_MS) {
+    return [];
   }
   if (animeCache.loading) {
     return animeCache.loading;
@@ -50,31 +119,23 @@ async function loadAnimePool(force = false) {
     const collected = [];
 
     try {
-      // Fetch top 125 popular anime characters (5 pages x 25) with polite spacing to avoid Jikan 429
-      for (let page = 1; page <= 5; page++) {
-        try {
-          const data = await fetchJsonWithTimeout(
-            `https://api.jikan.moe/v4/top/characters?page=${page}&limit=25`
-          );
-          const list = Array.isArray(data?.data) ? data.data : [];
-          for (const ch of list) {
-            const name = String(ch?.name || '').trim();
-            const imageUrl = ch?.images?.jpg?.image_url || ch?.images?.webp?.image_url || '';
-            const key = name.toLowerCase();
-            if (!name || !imageUrl || seen.has(key)) continue;
-            seen.add(key);
-            collected.push({ name, imageUrl });
-          }
-        } catch (err) {
-          console.warn(`[sop] Jikan page ${page} fetch failed:`, err.message);
-        }
-        if (page < 5) await sleep(450);
+      // 1. Primary: AniList GraphQL (fast, no auth, reliable on Render)
+      await fetchAniListCharacters(seen, collected);
+
+      // 2. Fallback: Jikan v4 only if AniList returned nothing
+      if (collected.length === 0) {
+        console.warn('[sop] AniList returned 0 characters; falling back to Jikan v4.');
+        await fetchJikanCharacters(seen, collected);
       }
 
       if (collected.length > 0) {
         animeCache.items = collected;
         animeCache.fetchedAt = Date.now();
-        console.log(`[sop] Cached ${collected.length} anime characters from Jikan.`);
+        animeCache.lastFailedAt = 0;
+        console.log(`[sop] Cached ${collected.length} anime characters.`);
+      } else {
+        animeCache.lastFailedAt = Date.now();
+        console.warn('[sop] Both AniList and Jikan returned 0 characters. Backing off for 5m.');
       }
     } finally {
       animeCache.loading = null;
@@ -93,6 +154,9 @@ async function loadActorPool(force = false) {
   const now = Date.now();
   if (!force && actorCache.items.length > 0 && now - actorCache.fetchedAt < CACHE_TTL_MS) {
     return actorCache.items;
+  }
+  if (!force && actorCache.items.length === 0 && now - actorCache.lastFailedAt < FAILURE_BACKOFF_MS) {
+    return [];
   }
   if (actorCache.loading) {
     return actorCache.loading;
@@ -128,7 +192,7 @@ async function loadActorPool(force = false) {
             }
           }
         } catch (err) {
-          console.warn(`[sop] TMDB popular page ${page} failed:`, err.message);
+          console.warn(`[sop] TMDB popular page ${page} failed:`, formatErr(err));
         }
       }
 
@@ -151,18 +215,21 @@ async function loadActorPool(force = false) {
                 pushPerson(member);
               }
             } catch (err) {
-              console.warn(`[sop] TMDB credits (${m.id}) failed:`, err.message);
+              console.warn(`[sop] TMDB credits (${m.id}) failed:`, formatErr(err));
             }
           }
         } catch (err) {
-          console.warn(`[sop] TMDB discover (${lang}) failed:`, err.message);
+          console.warn(`[sop] TMDB discover (${lang}) failed:`, formatErr(err));
         }
       }
 
       if (collected.length > 0) {
         actorCache.items = collected;
         actorCache.fetchedAt = Date.now();
+        actorCache.lastFailedAt = 0;
         console.log(`[sop] Cached ${collected.length} actors from TMDB.`);
+      } else {
+        actorCache.lastFailedAt = Date.now();
       }
     } finally {
       actorCache.loading = null;
@@ -239,18 +306,47 @@ async function handleSmashOrPass(ctx) {
     return;
   }
 
-  // Anime or Actor output: strictly photo with name caption only
+  // Anime or Actor output: strictly photo with name caption only (with automatic cross-source fallback)
   let subject = null;
   if (source === 'actor') {
-    const actors = await loadActorPool();
-    subject = pickRandom(actors);
+    subject = pickRandom(await loadActorPool());
     if (!subject) {
       source = 'anime';
     }
   }
   if (source === 'anime') {
-    const anime = await loadAnimePool();
-    subject = pickRandom(anime);
+    subject = pickRandom(await loadAnimePool());
+    // Cross-source fallback: if anime fails and TMDB is configured, try actor pool
+    if (!subject && hasTmdbKey) {
+      subject = pickRandom(await loadActorPool());
+      if (subject) source = 'actor';
+    }
+  }
+
+  // Final fallback: in group chats, fall back to a group member before giving up
+  if (!subject && isGroup) {
+    const cooldownIds = recentGroupTargets.get(chatId) || [];
+    let fallbackTarget = await getRandomGroupMember(chatId, requesterId, cooldownIds);
+    if (!fallbackTarget && cooldownIds.length > 0) {
+      recentGroupTargets.delete(chatId);
+      fallbackTarget = await getRandomGroupMember(chatId, requesterId, []);
+    }
+    if (fallbackTarget) {
+      recordGroupCooldown(chatId, fallbackTarget.user_id);
+      const label = fallbackTarget.username
+        ? `${fallbackTarget.first_name} (@${fallbackTarget.username})`
+        : String(fallbackTarget.first_name || 'Member');
+      await ctx.reply(label, {
+        link_preview_options: { is_disabled: true },
+        disable_web_page_preview: true,
+      });
+      await ctx.replyWithPoll('Smash or Pass?', ['🔥 Smash', '⏭️ Pass'], {
+        is_anonymous: false,
+        allows_multiple_answers: false,
+        allows_revoting: false,
+      });
+      return;
+    }
   }
 
   if (!subject) {
