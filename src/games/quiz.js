@@ -4,6 +4,8 @@ import {
   recordQuizResult,
   getQuizLeaderboard,
   addBits,
+  deductBits,
+  getUserEconomy,
   getRandomQuizQuestions,
   updateQuizUserStats,
   getQuizUserStats,
@@ -45,12 +47,14 @@ export const QUIZ_CATEGORIES = {
 const CATEGORY_KEYS = Object.keys(QUIZ_CATEGORIES);
 
 const DIFFICULTY_CONFIG = {
-  easy:   { label: 'Easy', emoji: '🟢', basePoints: 10, winBits: 15 },
-  medium: { label: 'Medium', emoji: '🟡', basePoints: 15, winBits: 25 },
-  hard:   { label: 'Hard', emoji: '🔴', basePoints: 25, winBits: 40 },
+  easy:   { label: 'Easy', emoji: '🟢', basePoints: 10, winBits: 15, perQuestionBits: 3 },
+  medium: { label: 'Medium', emoji: '🟡', basePoints: 15, winBits: 25, perQuestionBits: 5 },
+  hard:   { label: 'Hard', emoji: '🔴', basePoints: 25, winBits: 40, perQuestionBits: 8 },
 };
 
 const SPEED_BONUS_PTS = 5;
+const MATCH_WIN_BONUS_PTS = 25;
+const CHALLENGE_LOBBY_TIMEOUT_MS = 2 * 60 * 1000; // 2 minutes
 
 // ----------------- State Management -----------------
 // activeQuizGames: gameId -> GameState
@@ -366,16 +370,136 @@ function renderSetupCard(starterName) {
   ].join('\n');
 }
 
-function buildCategoryKeyboard(gameId) {
+function buildCategoryKeyboard(gameId, actionPrefix = 'quiz_cat', cancelPrefix = 'quiz_cancel') {
   const kb = new InlineKeyboard();
-  CATEGORY_KEYS.forEach((key, idx) => {
+  const mixedMeta = QUIZ_CATEGORIES.mixed;
+  kb.text(`${mixedMeta.emoji} ${mixedMeta.label}`, `${actionPrefix}:mixed:${gameId}`).row();
+
+  const standaloneKeys = CATEGORY_KEYS.filter((k) => k !== 'mixed');
+  standaloneKeys.forEach((key, idx) => {
     const meta = QUIZ_CATEGORIES[key];
-    kb.text(`${meta.emoji} ${meta.label}`, `quiz_cat:${key}:${gameId}`);
+    kb.text(`${meta.emoji} ${meta.label}`, `${actionPrefix}:${key}:${gameId}`);
     if ((idx + 1) % 2 === 0) kb.row();
   });
-  if (CATEGORY_KEYS.length % 2 !== 0) kb.row();
-  kb.text('❌ Cancel', `quiz_cancel:${gameId}`);
+  if (standaloneKeys.length % 2 !== 0) kb.row();
+  kb.text('❌ Cancel', `${cancelPrefix}:${gameId}`);
   return kb;
+}
+
+function buildChallengeModeKeyboard(categoryKey, gameId) {
+  return new InlineKeyboard()
+    .text('🟢 Easy', `qc_mode:${categoryKey}:easy:${gameId}`)
+    .text('🟡 Medium', `qc_mode:${categoryKey}:medium:${gameId}`)
+    .text('🔴 Hard', `qc_mode:${categoryKey}:hard:${gameId}`)
+    .row()
+    .text('⚡ Blitz (5 Qs)', `qc_mode:${categoryKey}:blitz:${gameId}`)
+    .row()
+    .text('⬅️ Back to Topics', `qc_topics:${gameId}`)
+    .text('❌ Cancel', `qc_cancel:${gameId}`);
+}
+
+function buildChallengeLobbyKeyboard(game) {
+  return new InlineKeyboard()
+    .text(`🎟 Join (${game.entryFee} ⌬)`, `qc_join:${game.gameId}`)
+    .row()
+    .text('▶️ Start Now', `qc_start:${game.gameId}`)
+    .text('❌ Cancel', `qc_cancel:${game.gameId}`);
+}
+
+function renderChallengeLobbyCard(game) {
+  const catMeta = QUIZ_CATEGORIES[game.category] || QUIZ_CATEGORIES.mixed;
+  const modeLabel = game.isBlitz
+    ? '⚡ Blitz (5 Qs)'
+    : `${(DIFFICULTY_CONFIG[game.difficulty] || DIFFICULTY_CONFIG.medium).emoji} ${(DIFFICULTY_CONFIG[game.difficulty] || DIFFICULTY_CONFIG.medium).label} (5 Qs)`;
+  const playerLines = game.participants
+    .map((p, idx) => `${idx + 1}. ${userLink(p.userId, p.name)}`)
+    .join('\n');
+
+  return [
+    '<blockquote>',
+    '<b>✦ QUIZ CHALLENGE LOBBY ✦</b>',
+    `Topic: <b>${catMeta.emoji} ${catMeta.label}</b>`,
+    `Mode: <b>${modeLabel}</b>`,
+    `Entry Fee: <b>${game.entryFee} ⌬</b>`,
+    `Prize Pot: <b>${game.pot} ⌬</b>`,
+    '',
+    `<b>Players (${game.participants.length}):</b>`,
+    playerLines,
+    '',
+    '<i>Auto-starts in 2 minutes if 2+ players join (otherwise auto-refunded).</i>',
+    '</blockquote>',
+  ].join('\n');
+}
+
+async function refundChallengePool(game) {
+  if (!game || !Array.isArray(game.participants) || game.refunded) return;
+  game.refunded = true;
+  if (game.lobbyTimer) {
+    clearTimeout(game.lobbyTimer);
+    game.lobbyTimer = null;
+  }
+  const tasks = game.participants.map((p) =>
+    addBits(p.userId, p.username, p.name, game.entryFee).catch((err) => {
+      console.error(`[QuizChallenge] Refund failed for ${p.userId}:`, err.message);
+    })
+  );
+  await Promise.all(tasks);
+}
+
+async function startChallengeMatch(game, api) {
+  if (!game || game.status !== 'lobby') return;
+  if (game.lobbyTimer) {
+    clearTimeout(game.lobbyTimer);
+    game.lobbyTimer = null;
+  }
+
+  game.status = 'loading';
+  game.currentRound = 0;
+  game.currentRoundAnswered = new Set();
+  game.currentRoundCorrect = new Set();
+
+  // Pre-seed scoreboard with joined participants so even 0-pt players appear cleanly
+  for (const p of game.participants) {
+    if (!game.scores.has(p.userId)) {
+      game.scores.set(p.userId, {
+        userId: p.userId,
+        name: p.name,
+        username: p.username || '',
+        answeredCount: 0,
+        correctCount: 0,
+        points: 0,
+        bitsEarned: 0,
+        currentStreak: 0,
+        bestStreak: 0,
+      });
+    }
+  }
+
+  const catMeta = QUIZ_CATEGORIES[game.category] || QUIZ_CATEGORIES.mixed;
+  const modeLabel = game.isBlitz
+    ? '⚡ Blitz (5 Qs)'
+    : `${(DIFFICULTY_CONFIG[game.difficulty] || DIFFICULTY_CONFIG.medium).emoji} ${(DIFFICULTY_CONFIG[game.difficulty] || DIFFICULTY_CONFIG.medium).label} (5 Qs)`;
+
+  if (game.messageId) {
+    await api
+      .editMessageText(
+        game.chatId,
+        game.messageId,
+        `<blockquote><b>✦ QUIZ CHALLENGE STARTING! ✦</b>\nTopic: <b>${catMeta.emoji} ${catMeta.label}</b> • ${modeLabel}\nPrize Pot: <b>${game.pot} ⌬</b>\nPlayers: <b>${game.participants.length}</b>\nPreparing 5 questions...</blockquote>`,
+        { parse_mode: 'HTML' }
+      )
+      .catch(() => {});
+  }
+
+  game.questions = await fetchQuestionsForCategory(game.category, game.chatId, 5, game.difficulty);
+  if (game.status !== 'loading') {
+    await refundChallengePool(game);
+    return;
+  }
+  runQuizMatch(game, api).catch((err) => {
+    console.error('Error running challenge quiz match:', err.message);
+    activeQuizGames.delete(game.gameId);
+  });
 }
 
 function buildDifficultyKeyboard(categoryKey, gameId) {
@@ -398,7 +522,10 @@ function buildLeaderboardKeyboard(chatId, activeView = 'group') {
 function findActiveChatGame(chatId) {
   const idStr = String(chatId);
   for (const g of activeQuizGames.values()) {
-    if (String(g.chatId) === idStr && (g.status === 'setup' || g.status === 'playing' || g.status === 'loading')) {
+    if (
+      String(g.chatId) === idStr &&
+      (g.status === 'setup' || g.status === 'lobby' || g.status === 'playing' || g.status === 'loading')
+    ) {
       return g;
     }
   }
@@ -505,15 +632,21 @@ async function finalizeQuizMatch(game, api) {
   const maxPoints = players.length > 0 ? players[0].points : 0;
   const diffMeta = DIFFICULTY_CONFIG[game.difficulty] || DIFFICULTY_CONFIG.medium;
 
-  const preparedStats = players.map((p) => ({
-    userId: p.userId,
-    username: p.username || '',
-    fullName: p.name || 'Anonymous',
-    answeredCount: p.answeredCount || 0,
-    correctCount: p.correctCount || 0,
-    bestStreak: p.bestStreak || 0,
-    isWinner: p.points > 0 && p.points === maxPoints,
-  }));
+  const preparedStats = players.map((p) => {
+    const isWinner = p.points > 0 && p.points === maxPoints;
+    const finalPoints = p.points + (isWinner ? MATCH_WIN_BONUS_PTS : 0);
+    if (isWinner) p.points = finalPoints;
+    return {
+      userId: p.userId,
+      username: p.username || '',
+      fullName: p.name || 'Anonymous',
+      answeredCount: p.answeredCount || 0,
+      correctCount: p.correctCount || 0,
+      bestStreak: p.bestStreak || 0,
+      points: finalPoints,
+      isWinner,
+    };
+  });
 
   try {
     await Promise.all([
@@ -524,21 +657,40 @@ async function finalizeQuizMatch(game, api) {
     console.error('Failed to save Quiz results to Turso:', err.message);
   }
 
-  // Balanced Bits (⌬) rewards
+  // Balanced Bits (⌬) rewards: podium bonus (or challenge pot) added on top of per-question Bits
   const uniqueScores = [...new Set(players.map((p) => p.points).filter((s) => s > 0))];
-  const bitsRewardMap = new Map();
-  const firstReward = game.isBlitz ? 50 : diffMeta.winBits;
+  const podiumBonusMap = new Map();
 
-  if (uniqueScores.length > 0) {
-    for (const p of players.filter((pl) => pl.points === uniqueScores[0])) {
-      bitsRewardMap.set(p.userId, firstReward);
-      addBits(p.userId, p.username, p.name, firstReward).catch(() => {});
+  if (game.isChallenge && game.pot > 0) {
+    // Award full challenge pot to winner(s) (split evenly on a tie; remainder to first tied winner)
+    const winners =
+      uniqueScores.length > 0
+        ? players.filter((pl) => pl.points === uniqueScores[0])
+        : players;
+    if (winners.length > 0) {
+      const share = Math.floor(game.pot / winners.length);
+      const remainder = game.pot - share * winners.length;
+      winners.forEach((p, idx) => {
+        const payout = share + (idx === 0 ? remainder : 0);
+        if (payout > 0) {
+          podiumBonusMap.set(p.userId, payout);
+          addBits(p.userId, p.username, p.name, payout).catch(() => {});
+        }
+      });
     }
-  }
-  if (game.isBlitz && players.length >= 2 && uniqueScores.length >= 2) {
-    for (const p of players.filter((pl) => pl.points === uniqueScores[1])) {
-      bitsRewardMap.set(p.userId, 20);
-      addBits(p.userId, p.username, p.name, 20).catch(() => {});
+  } else {
+    const firstReward = game.isBlitz ? 50 : diffMeta.winBits;
+    if (uniqueScores.length > 0) {
+      for (const p of players.filter((pl) => pl.points === uniqueScores[0])) {
+        podiumBonusMap.set(p.userId, firstReward);
+        addBits(p.userId, p.username, p.name, firstReward).catch(() => {});
+      }
+    }
+    if (game.isBlitz && players.length >= 2 && uniqueScores.length >= 2) {
+      for (const p of players.filter((pl) => pl.points === uniqueScores[1])) {
+        podiumBonusMap.set(p.userId, 20);
+        addBits(p.userId, p.username, p.name, 20).catch(() => {});
+      }
     }
   }
 
@@ -552,17 +704,32 @@ async function finalizeQuizMatch(game, api) {
           .map((p, idx) => {
             const medal = medals[idx] || '•';
             const streakTag = p.bestStreak >= 2 ? ` 🔥${p.bestStreak}x` : '';
-            const bitsTag = bitsRewardMap.has(p.userId) ? ` (+${bitsRewardMap.get(p.userId)} ⌬)` : '';
+            const qBits = Number(p.bitsEarned || 0);
+            const bonusBits = Number(podiumBonusMap.get(p.userId) || 0);
+            const totalBits = qBits + bonusBits;
+            let bitsTag = '';
+            if (totalBits > 0) {
+              if (qBits > 0 && bonusBits > 0) {
+                const label = game.isChallenge ? 'pot' : 'win';
+                bitsTag = ` (+${totalBits} ⌬: ${qBits} Q + ${bonusBits} ${label})`;
+              } else {
+                bitsTag = ` (+${totalBits} ⌬)`;
+              }
+            }
             return `${medal} <b>${userLink(p.userId, p.name)}</b> — <b>${p.points} pts</b> (${p.correctCount}/${totalQuestions}${streakTag})${bitsTag}`;
           })
           .join('\n');
 
-  const title = game.isBlitz ? '⚡ <b>✦ QUIZ BLITZ PODIUM ✦</b>' : '🏆 <b>✦ QUIZ ARENA RESULTS ✦</b>';
+  const title = game.isChallenge
+    ? '💰 <b>✦ QUIZ CHALLENGE RESULTS ✦</b>'
+    : game.isBlitz
+      ? '⚡ <b>✦ QUIZ BLITZ PODIUM ✦</b>'
+      : '🏆 <b>✦ QUIZ ARENA RESULTS ✦</b>';
   const resultsCard = [
     '<blockquote>',
     title,
     `Category: ${catMeta.emoji} ${catMeta.label} • ${diffMeta.emoji} ${diffMeta.label}`,
-    `Questions: ${totalQuestions}`,
+    game.isChallenge ? `Questions: ${totalQuestions} • Prize Pot: <b>${game.pot} ⌬</b>` : `Questions: ${totalQuestions}`,
     '',
     scoreLines,
     '</blockquote>',
@@ -608,8 +775,9 @@ async function renderQuizLeaderboardCard(chatId, viewMode = 'group') {
   const lines = rows.map((row, idx) => {
     const rankPrefix = medals[idx] || `${idx + 1}.`;
     const name = row.full_name || (row.username ? `@${row.username}` : 'Player');
+    const pts = Number(row.points || 0).toLocaleString('en-US');
     const winWord = row.wins === 1 ? 'Win' : 'Wins';
-    return `${rankPrefix} ${userLink(row.user_id, name)} — <b>${row.correct_answers} Correct</b> (${row.wins} ${winWord} • ${row.games_played} games)`;
+    return `${rankPrefix} ${userLink(row.user_id, name)} — <b>${pts} pts</b> (${row.wins} ${winWord})`;
   });
 
   const card = [
@@ -772,9 +940,97 @@ quizComposer.command('quizend', async (ctx) => {
     }
   }
 
+  const needsRefund = game.isChallenge && (game.status === 'setup' || game.status === 'lobby' || game.status === 'loading');
+  if (game.lobbyTimer) {
+    clearTimeout(game.lobbyTimer);
+    game.lobbyTimer = null;
+  }
   game.status = 'cancelled';
   activeQuizGames.delete(game.gameId);
+
+  if (needsRefund) {
+    await refundChallengePool(game);
+    return ctx.reply(`🛑 Quiz Challenge cancelled. All joined players were refunded <b>${game.entryFee} ⌬</b>.`, {
+      parse_mode: 'HTML',
+    });
+  }
   await ctx.reply('🛑 Quiz session ended.');
+});
+
+// 3b. /quizchallenge <amount>
+quizComposer.command('quizchallenge', async (ctx) => {
+  if (ctx.chat?.type === 'private') {
+    return ctx.reply('Sorry, /quizchallenge pools can only be started in group chats.');
+  }
+
+  const chatId = ctx.chat.id;
+  if (findActiveChatGame(chatId)) {
+    return ctx.reply('⚠️ A Quiz session is already running here! Use /quizend to stop it.');
+  }
+
+  const rawArg = (ctx.match || '').trim().split(/\s+/)[0];
+  if (!rawArg || !/^\d+$/.test(rawArg)) {
+    return ctx.reply('Usage: <code>/quizchallenge &lt;amount&gt;</code> (positive integer Bits entry fee)', {
+      parse_mode: 'HTML',
+    });
+  }
+
+  const amount = parseInt(rawArg, 10);
+  if (!Number.isFinite(amount) || amount < 1) {
+    return ctx.reply('Entry fee must be at least <b>1 ⌬</b>.', { parse_mode: 'HTML' });
+  }
+
+  const hostId = ctx.from?.id;
+  const hostName = ctx.from?.first_name || ctx.from?.username || 'Player';
+  const hostUsername = ctx.from?.username || '';
+
+  const econ = await getUserEconomy(hostId);
+  if (econ.bits < amount) {
+    return ctx.reply(
+      `❌ You need <b>${amount} ⌬</b> to start this challenge (your balance: <b>${econ.bits} ⌬</b>).`,
+      { parse_mode: 'HTML' }
+    );
+  }
+
+  const deducted = await deductBits(hostId, amount);
+  if (!deducted) {
+    return ctx.reply('❌ Could not lock your entry fee (insufficient balance). Please try again.');
+  }
+
+  const gameId = crypto.randomUUID().slice(0, 8);
+  const setupText = [
+    '<blockquote>',
+    '<b>✦ QUIZ CHALLENGE SETUP ✦</b>',
+    `Host: ${userLink(hostId, hostName)}`,
+    `Entry Fee: <b>${amount} ⌬</b> (locked)`,
+    '',
+    'Choose a topic below:',
+    '</blockquote>',
+  ].join('\n');
+
+  const sent = await ctx.reply(setupText, {
+    parse_mode: 'HTML',
+    reply_markup: buildCategoryKeyboard(gameId, 'qc_cat', 'qc_cancel'),
+  });
+
+  activeQuizGames.set(gameId, {
+    gameId,
+    chatId: String(chatId),
+    messageId: sent.message_id,
+    starterId: hostId,
+    starterName: hostName,
+    category: null,
+    difficulty: 'medium',
+    isBlitz: false,
+    isChallenge: true,
+    entryFee: amount,
+    pot: amount,
+    participants: [{ userId: hostId, username: hostUsername, name: hostName }],
+    lobbyTimer: null,
+    refunded: false,
+    status: 'setup',
+    scores: new Map(),
+  });
 });
 
 // 4. /quizstats
@@ -983,6 +1239,193 @@ quizComposer.callbackQuery(/^quiz_blitz_again:([a-z_]+):(\d+)$/, async (ctx) => 
   );
 });
 
+// ----------------- Challenge Pool Callback Handlers -----------------
+
+// Step 1 -> Step 2: Challenge topic picked -> show Mode/Difficulty picker
+quizComposer.callbackQuery(/^qc_cat:([a-z_]+):(.+)$/, async (ctx) => {
+  const categoryKey = ctx.match[1];
+  const gameId = ctx.match[2];
+  const game = activeQuizGames.get(gameId);
+
+  if (!game || game.status !== 'setup' || !game.isChallenge) {
+    return ctx.answerCallbackQuery({ text: '⚠️ This challenge setup has expired.', show_alert: true });
+  }
+
+  const isStarter = ctx.from.id === game.starterId;
+  if (!isStarter && !(await isGroupAdmin(ctx.api, game.chatId, ctx.from.id))) {
+    return ctx.answerCallbackQuery({ text: '⚠️ Only the host or admins can choose!', show_alert: true });
+  }
+
+  game.category = categoryKey;
+  const meta = QUIZ_CATEGORIES[categoryKey] || QUIZ_CATEGORIES.mixed;
+  await ctx.answerCallbackQuery();
+  await ctx
+    .editMessageText(
+      `<blockquote><b>✦ QUIZ CHALLENGE SETUP ✦</b>\nTopic: <b>${meta.emoji} ${meta.label}</b>\nEntry Fee: <b>${game.entryFee} ⌬</b>\n\nChoose mode / difficulty:</blockquote>`,
+      { parse_mode: 'HTML', reply_markup: buildChallengeModeKeyboard(categoryKey, gameId) }
+    )
+    .catch(() => {});
+});
+
+// Back to challenge topics
+quizComposer.callbackQuery(/^qc_topics:(.+)$/, async (ctx) => {
+  const gameId = ctx.match[1];
+  const game = activeQuizGames.get(gameId);
+  if (!game || game.status !== 'setup' || !game.isChallenge) {
+    return ctx.answerCallbackQuery({ text: '⚠️ This challenge setup has expired.', show_alert: true });
+  }
+  const isStarter = ctx.from.id === game.starterId;
+  if (!isStarter && !(await isGroupAdmin(ctx.api, game.chatId, ctx.from.id))) {
+    return ctx.answerCallbackQuery({ text: '⚠️ Only the host or admins can choose!', show_alert: true });
+  }
+  await ctx.answerCallbackQuery();
+  await ctx
+    .editMessageText(
+      `<blockquote><b>✦ QUIZ CHALLENGE SETUP ✦</b>\nHost: ${userLink(game.starterId, game.starterName)}\nEntry Fee: <b>${game.entryFee} ⌬</b> (locked)\n\nChoose a topic below:</blockquote>`,
+      { parse_mode: 'HTML', reply_markup: buildCategoryKeyboard(gameId, 'qc_cat', 'qc_cancel') }
+    )
+    .catch(() => {});
+});
+
+// Step 2: Challenge mode picked -> open 2-minute join lobby
+quizComposer.callbackQuery(/^qc_mode:([a-z_]+):(easy|medium|hard|blitz):(.+)$/, async (ctx) => {
+  const categoryKey = ctx.match[1];
+  const mode = ctx.match[2];
+  const gameId = ctx.match[3];
+  const game = activeQuizGames.get(gameId);
+
+  if (!game || game.status !== 'setup' || !game.isChallenge) {
+    return ctx.answerCallbackQuery({ text: '⚠️ This challenge setup has expired.', show_alert: true });
+  }
+
+  const isStarter = ctx.from.id === game.starterId;
+  if (!isStarter && !(await isGroupAdmin(ctx.api, game.chatId, ctx.from.id))) {
+    return ctx.answerCallbackQuery({ text: '⚠️ Only the host or admins can choose!', show_alert: true });
+  }
+
+  game.category = categoryKey;
+  game.isBlitz = mode === 'blitz';
+  game.difficulty = mode === 'blitz' ? 'medium' : mode;
+  game.status = 'lobby';
+
+  await ctx.answerCallbackQuery({ text: 'Lobby opened! (2 min timer)' });
+  await ctx
+    .editMessageText(renderChallengeLobbyCard(game), {
+      parse_mode: 'HTML',
+      reply_markup: buildChallengeLobbyKeyboard(game),
+    })
+    .catch(() => {});
+
+  game.lobbyTimer = setTimeout(async () => {
+    const live = activeQuizGames.get(gameId);
+    if (!live || live.status !== 'lobby') return;
+    if (live.participants.length >= 2) {
+      await startChallengeMatch(live, ctx.api);
+    } else {
+      live.status = 'cancelled';
+      activeQuizGames.delete(gameId);
+      await refundChallengePool(live);
+      await ctx.api
+        .editMessageText(
+          live.chatId,
+          live.messageId,
+          `<blockquote><b>✦ QUIZ CHALLENGE CANCELLED ✦</b>\nNot enough players joined within 2 minutes.\nHost has been refunded <b>${live.entryFee} ⌬</b>.</blockquote>`,
+          { parse_mode: 'HTML' }
+        )
+        .catch(() => {});
+    }
+  }, CHALLENGE_LOBBY_TIMEOUT_MS);
+});
+
+// Join challenge lobby
+quizComposer.callbackQuery(/^qc_join:(.+)$/, async (ctx) => {
+  const gameId = ctx.match[1];
+  const game = activeQuizGames.get(gameId);
+  if (!game || game.status !== 'lobby' || !game.isChallenge) {
+    return ctx.answerCallbackQuery({ text: '⚠️ This lobby is closed.', show_alert: true });
+  }
+
+  const userId = ctx.from.id;
+  if (game.participants.some((p) => p.userId === userId)) {
+    return ctx.answerCallbackQuery({ text: 'You have already joined this challenge!', show_alert: true });
+  }
+
+  const econ = await getUserEconomy(userId);
+  if (econ.bits < game.entryFee) {
+    return ctx.answerCallbackQuery({
+      text: `You need ${game.entryFee} ⌬ (balance: ${econ.bits} ⌬).`,
+      show_alert: true,
+    });
+  }
+
+  const deducted = await deductBits(userId, game.entryFee);
+  if (!deducted) {
+    return ctx.answerCallbackQuery({ text: 'Insufficient Bits balance.', show_alert: true });
+  }
+
+  game.participants.push({
+    userId,
+    username: ctx.from.username || '',
+    name: ctx.from.first_name || ctx.from.username || 'Player',
+  });
+  game.pot += game.entryFee;
+
+  await ctx.answerCallbackQuery({ text: `Joined! -${game.entryFee} ⌬ locked in pot.` });
+  await ctx
+    .editMessageText(renderChallengeLobbyCard(game), {
+      parse_mode: 'HTML',
+      reply_markup: buildChallengeLobbyKeyboard(game),
+    })
+    .catch(() => {});
+});
+
+// Start challenge immediately (host or admin, >= 2 players)
+quizComposer.callbackQuery(/^qc_start:(.+)$/, async (ctx) => {
+  const gameId = ctx.match[1];
+  const game = activeQuizGames.get(gameId);
+  if (!game || game.status !== 'lobby' || !game.isChallenge) {
+    return ctx.answerCallbackQuery({ text: '⚠️ This lobby is closed.', show_alert: true });
+  }
+
+  const isStarter = ctx.from.id === game.starterId;
+  if (!isStarter && !(await isGroupAdmin(ctx.api, game.chatId, ctx.from.id))) {
+    return ctx.answerCallbackQuery({ text: '⚠️ Only the host or admins can start!', show_alert: true });
+  }
+
+  if (game.participants.length < 2) {
+    return ctx.answerCallbackQuery({ text: 'Need at least 2 players to start!', show_alert: true });
+  }
+
+  await ctx.answerCallbackQuery({ text: 'Starting challenge!' });
+  await startChallengeMatch(game, ctx.api);
+});
+
+// Cancel challenge (host or admin) -> auto-refund all joined players
+quizComposer.callbackQuery(/^qc_cancel:(.+)$/, async (ctx) => {
+  const gameId = ctx.match[1];
+  const game = activeQuizGames.get(gameId);
+  if (!game || !game.isChallenge || (game.status !== 'setup' && game.status !== 'lobby')) {
+    return ctx.answerCallbackQuery({ text: '⚠️ Challenge not found or already started.', show_alert: true });
+  }
+
+  const isStarter = ctx.from.id === game.starterId;
+  if (!isStarter && !(await isGroupAdmin(ctx.api, game.chatId, ctx.from.id))) {
+    return ctx.answerCallbackQuery({ text: '⚠️ Only the host or admins can cancel!', show_alert: true });
+  }
+
+  game.status = 'cancelled';
+  activeQuizGames.delete(gameId);
+  await refundChallengePool(game);
+
+  await ctx.answerCallbackQuery({ text: 'Cancelled & refunded.' });
+  await ctx
+    .editMessageText(
+      `<blockquote><b>✦ QUIZ CHALLENGE CANCELLED ✦</b>\nCancelled by ${escapeHtml(ctx.from.first_name || 'Host')}.\nAll joined players have been refunded <b>${game.entryFee} ⌬</b>.</blockquote>`,
+      { parse_mode: 'HTML' }
+    )
+    .catch(() => {});
+});
+
 // Leaderboard open button
 quizComposer.callbackQuery(/^quiz_lb_open:(.+)$/, async (ctx) => {
   const chatId = ctx.match[1];
@@ -1042,6 +1485,7 @@ quizComposer.on('poll_answer', async (ctx, next) => {
       answeredCount: 0,
       correctCount: 0,
       points: 0,
+      bitsEarned: 0,
       currentStreak: 0,
       bestStreak: 0,
     });
@@ -1064,7 +1508,22 @@ quizComposer.on('poll_answer', async (ctx, next) => {
     const diffMeta = DIFFICULTY_CONFIG[game.difficulty] || DIFFICULTY_CONFIG.medium;
     let pts = diffMeta.basePoints;
 
-    // Speed bonus (+5 to fastest correct answer)
+    // Per-question ⌬ Bits reward for every correct answer
+    const qBits = diffMeta.perQuestionBits || 5;
+    record.bitsEarned = (record.bitsEarned || 0) + qBits;
+    addBits(userId, username, displayName, qBits).catch(() => {});
+
+    // Tiered speed bonus based on response time since poll was sent
+    const elapsedSec = Math.max(0, (Date.now() - (mapping.questionSentAt || Date.now())) / 1000);
+    if (elapsedSec <= 4) {
+      pts += 5;
+    } else if (elapsedSec <= 8) {
+      pts += 3;
+    } else if (elapsedSec <= 12) {
+      pts += 1;
+    }
+
+    // Fastest-correct bonus (+5 to the first player to answer correctly)
     if (!mapping.fastestCorrectUserId) {
       mapping.fastestCorrectUserId = userId;
       pts += SPEED_BONUS_PTS;
