@@ -203,6 +203,19 @@ async function finishGame(game, api, bot, endedEarly = false) {
     .catch((err) => console.error('[SpellingBee] Failed to send recap:', err.message));
 }
 
+function buildBoardMessageUrl(chat, messageId) {
+  if (!chat || !messageId) return null;
+  if (chat.type !== 'group' && chat.type !== 'supergroup') return null;
+  if (chat.username) {
+    return `https://t.me/${chat.username}/${messageId}`;
+  }
+  const idStr = String(chat.id);
+  if (idStr.startsWith('-100')) {
+    return `https://t.me/c/${idStr.slice(4)}/${messageId}`;
+  }
+  return null;
+}
+
 function buildLeaderboardKeyboard(chatId, activeView = 'group') {
   const isGroup = activeView === 'group';
   const target = chatId || 'global';
@@ -257,6 +270,7 @@ export function registerSpellingBeeFeature(bot) {
     const letters = generateLetterPool();
     const game = {
       chatId,
+      chatUsername: ctx.chat?.username || null,
       starterId: ctx.from?.id,
       letters,
       poolSet: new Set(letters.map((c) => c.toLowerCase())),
@@ -418,6 +432,26 @@ export function registerSpellingBeeFeature(bot) {
         })
         .catch(() => {});
     }
+
+    // Reply directly to the player's guess with a jump-back button to the board (groups only)
+    const boardUrl = buildBoardMessageUrl(
+      { id: ctx.chat.id, type: ctx.chat.type, username: game.chatUsername || ctx.chat.username },
+      game.messageId
+    );
+    const replyMarkup = boardUrl
+      ? new InlineKeyboard().url('🔤 View Letters', boardUrl)
+      : undefined;
+
+    await ctx
+      .reply(
+        `✅ <b>${word.toUpperCase()}</b> — +${pts} pts (+${pts} ⌬ Bits) • ${game.foundWords.size}/${TARGET_WORDS}`,
+        {
+          parse_mode: 'HTML',
+          reply_markup: replyMarkup,
+          reply_parameters: { message_id: ctx.message.message_id },
+        }
+      )
+      .catch(() => {});
 
     // Auto-end when 20/20 words found
     if (game.foundWords.size >= TARGET_WORDS) {
