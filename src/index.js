@@ -257,7 +257,9 @@ function createAdminCommandHandler(handler) {
 async function executeStart(ctx) {
   const text = (ctx.message?.text || '').trim();
   const parts = text.split(/\s+/);
-  const startPayload = parts.length > 1 ? parts[1].trim() : '';
+  const startPayload =
+    (typeof ctx.match === 'string' && ctx.match.trim()) ||
+    (parts.length > 1 ? parts[1].trim() : '');
 
   // Intercept Cycle Tracker partner deep-link invites
   if (startPayload.startsWith('cyclelink_')) {
@@ -296,6 +298,35 @@ async function executeStart(ctx) {
       await handleImposterVoteView(ctx, gameId);
       return;
     }
+  }
+
+  // Enforce @souldumpp force-join gate on /start in DMs (since /start is registered before the guard middleware)
+  if (ctx.chat?.type === 'private') {
+    const senderUsername = (ctx.from?.username || '').toLowerCase();
+    const senderId = ctx.from?.id;
+    const ownerId = Number(process.env.OWNER_ID) || null;
+    const isOwner = senderUsername === 'ashenliving' || (ownerId && senderId === ownerId);
+
+    if (!isOwner && senderId) {
+      const isMember = await checkChannelMembership(ctx.api, senderId);
+      if (!isMember) {
+        const pendingAction = startPayload === 'daily' ? 'daily' : '';
+        const { text: gateText, keyboard: gateKb } = buildForceJoinGate(pendingAction);
+        await sendReply(ctx, gateText, {
+          reply_markup: gateKb,
+          parse_mode: 'HTML',
+          link_preview_options: { is_disabled: true },
+          disable_web_page_preview: true,
+        });
+        return;
+      }
+    }
+  }
+
+  // Intercept /start daily deep link
+  if (startPayload === 'daily') {
+    await executeDaily(ctx);
+    return;
   }
 
   const startText = [
@@ -973,7 +1004,7 @@ async function checkChannelMembership(api, userId) {
 /**
  * Build the access required card and inline keyboard for unjoined DM users.
  */
-function buildForceJoinGate() {
+function buildForceJoinGate(pendingAction = '') {
   const text = [
     '<b>Access Required</b>',
     '─────────────────────────────',
@@ -984,10 +1015,11 @@ function buildForceJoinGate() {
     DEV_FOOTER,
   ].join('\n');
 
+  const callbackData = pendingAction ? `verify:${pendingAction}` : 'check_sub';
   const keyboard = new InlineKeyboard()
     .url('Join @souldumpp', FORCE_JOIN_LINK)
     .row()
-    .text('Verify / Check', 'check_sub');
+    .text('✅ Verify & Continue', callbackData);
 
   return { text, keyboard };
 }
@@ -1030,6 +1062,7 @@ bot.use(async (ctx, next) => {
     if (
       data === 'check_sub' ||
       data === 'check_force_join' ||
+      data.startsWith('verify:') ||
       data.startsWith('uc_') ||
       data.startsWith('imp_') ||
       data.startsWith('cycle:partner:')
@@ -1063,8 +1096,8 @@ bot.use(async (ctx, next) => {
   return next();
 });
 
-// Callback query listener for force-join check button
-bot.callbackQuery(['check_sub', 'check_force_join'], async (ctx) => {
+// Callback query listener for force-join check button (preserves pending action like verify:daily)
+async function handleForceJoinVerify(ctx, pendingAction = '') {
   const userId = ctx.from?.id;
   const isMember = await checkChannelMembership(ctx.api, userId);
 
@@ -1073,6 +1106,10 @@ bot.callbackQuery(['check_sub', 'check_force_join'], async (ctx) => {
     try {
       await ctx.deleteMessage().catch(() => { });
     } catch { }
+    if (pendingAction === 'daily') {
+      await executeDaily(ctx);
+      return;
+    }
     await executeStart(ctx);
   } else {
     await ctx.answerCallbackQuery({
@@ -1080,7 +1117,10 @@ bot.callbackQuery(['check_sub', 'check_force_join'], async (ctx) => {
       show_alert: true,
     });
   }
-});
+}
+
+bot.callbackQuery(['check_sub', 'check_force_join'], (ctx) => handleForceJoinVerify(ctx, ''));
+bot.callbackQuery(/^verify:(.*)$/, (ctx) => handleForceJoinVerify(ctx, ctx.match[1] || ''));
 
 // ----------------- Daily Bonus Command (/daily) -----------------
 
@@ -1112,7 +1152,7 @@ async function executeDaily(ctx) {
   // 2. Force-Join Channel Verification
   const isMember = await checkChannelMembership(ctx.api, userId);
   if (!isMember) {
-    const { text, keyboard } = buildForceJoinGate();
+    const { text, keyboard } = buildForceJoinGate('daily');
     await sendReply(ctx, text, {
       reply_markup: keyboard,
       parse_mode: 'HTML',
